@@ -1,0 +1,9 @@
+{
+  "start": "2026-12-07T09:30:00Z",
+  "end": "2026-12-07T09:30:16Z",
+  "xmla_endpoint": "https://<host>/engine/xmla/<token>",
+  "plan": "examples/3-ready/locust/loadtest-10u-allqueries.json",
+  "executor": "synthetic timings (no Locust run)",
+  "processes": 1,
+  "mode": "cache"
+}

@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "xmla_endpoint": "https://<host>/engine/xmla/<token>",
+    "sql_endpoint": "",
+    "api_base": "",
+    "start": "2026-12-07T09:30:00Z",
+    "end": "2026-12-07T09:30:16Z",
+    "pacing": "constant 0.75s pause before each query (TPC-DS-benchmark style: nearly every user stays in flight)",
+    "join_mode": "queryId",
+    "target": {
+      "catalog": "SET_CATALOG_NAME",
+      "model": "SET_MODEL_NAME",
+      "source": "results.csv labels"
+    },
+    "model": "SET_CATALOG_NAME / SET_MODEL_NAME"
+  },
+  "stages": [
+    {
+      "stage": "loadtest-10u",
+      "purpose": "10 users x all recorded queries each - TPC-DS benchmark cycle: 1s-per-user ramp-up + constant 750ms pause before each query",
+      "users_max": 10,
+      "target_qpm_min": 0,
+      "target_qpm_max": 0,
+      "achieved_qpm": 167.98488136067755,
+      "sample_count": 40,
+      "p50": 599.0,
+      "p95": 940.0,
+      "p99": 1130.0,
+      "error_rate": 0.0,
+      "slo_ms": 15000,
+      "cache_dominant": false,
+      "passed": true,
+      "cache_hit_rate": null,
+      "phases": {
+        "Inbound Query": {
+          "avg": null,
+          "p95": null
+        },
+        "Planning": {
+          "avg": null,
+          "p95": null
+        },
+        "Outbound": {
+          "avg": null,
+          "p95": null
+        },
+        "Result Processing": {
+          "avg": null,
+          "p95": null
+        }
+      },
+      "atscale_total_avg": null,
+      "atscale_total_p95": null,
+      "warehouse_wait_avg": null,
+      "warehouse_wait_p95": null,
+      "diag_count": 0
+    }
+  ]
+}

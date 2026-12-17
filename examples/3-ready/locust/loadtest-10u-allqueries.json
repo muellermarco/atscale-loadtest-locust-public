@@ -1,0 +1,79 @@
+{
+ "format": "atscale-locust-plan/1",
+ "generated_by": "scripts/3-generate/generate-plans.py (do not edit by hand)",
+ "query_set": "example",
+ "stage_id": "loadtest-10u",
+ "thread_group": "loadtest-10u - 10 users x 4 queries inline x 1 cycles, think 0.75s, ramp-up 1s/user",
+ "users": 10,
+ "ramp_up_sec": 10.0,
+ "cycles": 1,
+ "think_min_sec": 0.75,
+ "think_max_sec": 0.75,
+ "label": "InteractiveRun",
+ "multi_target": false,
+ "targets": [
+  {
+   "n": 1,
+   "catalog": "SET_CATALOG_NAME",
+   "model": "SET_MODEL_NAME"
+  }
+ ],
+ "flags": {
+  "QueryCacheFlag": {
+   "default": "true",
+   "meaning": "XMLA UseQueryCache and UseAggregateCache, SQL set use_local_cache. false = no result from the query cache or aggregate cache"
+  },
+  "UseAggregatesFlag": {
+   "default": "true",
+   "meaning": "XMLA UseAggregates (no SQL equivalent). false = every XMLA query goes to the warehouse tables"
+  },
+  "GenerateAggregatesFlag": {
+   "default": "true",
+   "meaning": "XMLA GenerateAggregates, SQL set create_aggregates. false = this run does not make AtScale build new aggregates"
+  }
+ },
+ "sql_settings": [
+  {
+   "flag": "QueryCacheFlag",
+   "setting": "use_local_cache"
+  },
+  {
+   "flag": "GenerateAggregatesFlag",
+   "setting": "create_aggregates"
+  }
+ ],
+ "queries": [
+  {
+   "seq": 1,
+   "language": "MDX",
+   "source_id": "1a2b3c01-0000-4000-8000-000000000001",
+   "filename": "20261217T124229Z_1a2b3c01.xml",
+   "target": 1,
+   "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Execute xmlns=\"urn:schemas-microsoft-com:xml-analysis\">\n      <Command><Statement>SELECT NON EMPTY {[Measures].[Sales Amount], [Measures].[Order Quantity]} ON COLUMNS,\nNON EMPTY [Geography Dimension].[Geography City].[Country].MEMBERS ON ROWS\nFROM [${ModelName}]</Statement></Command>\n      <Properties><PropertyList>\n        <Catalog>${CatalogName}</Catalog>\n        <UseQueryCache>${QueryCacheFlag}</UseQueryCache>\n        <UseAggregateCache>${QueryCacheFlag}</UseAggregateCache>\n        <UseAggregates>${UseAggregatesFlag}</UseAggregates>\n        <GenerateAggregates>${GenerateAggregatesFlag}</GenerateAggregates>\n        <Format>Multidimensional</Format>\n        <AxisFormat>TupleFormat</AxisFormat>\n      </PropertyList></Properties>\n    </Execute>\n  </soap:Body>\n</soap:Envelope>\n"
+  },
+  {
+   "seq": 2,
+   "language": "MDX",
+   "source_id": "1a2b3c02-0000-4000-8000-000000000002",
+   "filename": "20261217T124229Z_1a2b3c02.xml",
+   "target": 1,
+   "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Execute xmlns=\"urn:schemas-microsoft-com:xml-analysis\">\n      <Command><Statement>SELECT NON EMPTY {[Measures].[Sales Amount]} ON COLUMNS,\nNON EMPTY CrossJoin([Order Date Dimension].[Order Date Month Hierarchy].[Order Year].MEMBERS, [Product Dimension].[Product Dimension].[Product Category].MEMBERS) ON ROWS\nFROM [${ModelName}]</Statement></Command>\n      <Properties><PropertyList>\n        <Catalog>${CatalogName}</Catalog>\n        <UseQueryCache>${QueryCacheFlag}</UseQueryCache>\n        <UseAggregateCache>${QueryCacheFlag}</UseAggregateCache>\n        <UseAggregates>${UseAggregatesFlag}</UseAggregates>\n        <GenerateAggregates>${GenerateAggregatesFlag}</GenerateAggregates>\n        <Format>Multidimensional</Format>\n        <AxisFormat>TupleFormat</AxisFormat>\n      </PropertyList></Properties>\n    </Execute>\n  </soap:Body>\n</soap:Envelope>\n"
+  },
+  {
+   "seq": 3,
+   "language": "DAX",
+   "source_id": "1a2b3c03-0000-4000-8000-000000000003",
+   "filename": "20261217T124229Z_1a2b3c03.xml",
+   "target": 1,
+   "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Execute xmlns=\"urn:schemas-microsoft-com:xml-analysis\">\n      <Command><Statement>EVALUATE\nSUMMARIZECOLUMNS(\n  'Geography Dimension'[Country],\n  \"Sales Amount\", [Sales Amount]\n)</Statement></Command>\n      <Properties><PropertyList>\n        <Catalog>${CatalogName}</Catalog>\n        <UseQueryCache>${QueryCacheFlag}</UseQueryCache>\n        <UseAggregateCache>${QueryCacheFlag}</UseAggregateCache>\n        <UseAggregates>${UseAggregatesFlag}</UseAggregates>\n        <GenerateAggregates>${GenerateAggregatesFlag}</GenerateAggregates>\n        <Cube>${ModelName}</Cube>\n        <Format>Tabular</Format>\n      </PropertyList></Properties>\n    </Execute>\n  </soap:Body>\n</soap:Envelope>\n"
+  },
+  {
+   "seq": 4,
+   "language": "DAX",
+   "source_id": "1a2b3c04-0000-4000-8000-000000000004",
+   "filename": "20261217T124229Z_1a2b3c04.xml",
+   "target": 1,
+   "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <Execute xmlns=\"urn:schemas-microsoft-com:xml-analysis\">\n      <Command><Statement>EVALUATE\nSUMMARIZECOLUMNS(\n  'Color Dimension'[Color],\n  'Order Date Dimension'[Order Year],\n  \"Order Quantity\", [Order Quantity]\n)</Statement></Command>\n      <Properties><PropertyList>\n        <Catalog>${CatalogName}</Catalog>\n        <UseQueryCache>${QueryCacheFlag}</UseQueryCache>\n        <UseAggregateCache>${QueryCacheFlag}</UseAggregateCache>\n        <UseAggregates>${UseAggregatesFlag}</UseAggregates>\n        <GenerateAggregates>${GenerateAggregatesFlag}</GenerateAggregates>\n        <Cube>${ModelName}</Cube>\n        <Format>Tabular</Format>\n      </PropertyList></Properties>\n    </Execute>\n  </soap:Body>\n</soap:Envelope>\n"
+  }
+ ]
+}

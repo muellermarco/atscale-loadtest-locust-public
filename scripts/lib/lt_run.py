@@ -1,0 +1,226 @@
+"""`loadtest prepare`, `run`, `smoke` and `report`.
+
+Purpose
+    prepare: convert the kept queries of the set (review.csv) and generate one
+             plan per stage in LOADTEST_USERS (1u always).
+    run:     run one prepared stage with scripts/4-run/run-test.py (Locust,
+             in .venv), which also fetches diagnostics, builds the report and
+             archives the run; then print the goals verdict.
+    report:  rebuild the report of an archived run.
+
+Run
+    Imported by scripts/loadtest.py.
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+
+import _paths
+import lt_check
+import lt_review
+import lt_sets
+import lt_stages
+import lt_venv
+from lt_common import (ARCHIVE_DIR, IS_WINDOWS, REPO_ROOT, UserError, confirm, env, python_cmd, rel, run,
+                       say)
+
+CONFIRM_FROM_USERS = 50
+EXIT_GOALS_MISSED = 3
+EXIT_ALL_FAILED = 2
+
+
+# ------------------------------------------------------------- prepare
+
+def prepare(qs: _paths.QuerySet, users: str | None) -> None:
+    try:
+        stages = lt_stages.parse_users(users if users is not None else env("LOADTEST_USERS"))
+        rows = lt_stages.stage_rows(stages, env("LOADTEST_RAMP_SEC_PER_USER") or None, env("LOADTEST_THINK_SEC") or None)
+        decisions = lt_review.read_decisions(qs.extracted / lt_review.FILE_NAME)
+    except ValueError as exc:
+        raise UserError(str(exc)) from exc
+    records = lt_sets.load_export(qs)
+    kept, dropped = lt_review.apply(records, decisions)
+    if not kept:
+        raise UserError("review.csv marks every query keep=no: nothing to test.")
+    say(f"Set {qs.name}: {len(kept)} queries to test, {dropped} left out by review.csv.")
+    with tempfile.TemporaryDirectory(prefix="loadtest-") as tmp:
+        kept_file = Path(tmp) / "export.json"
+        kept_file.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+        run(python_cmd("2-convert/convert-queries.py", "from-json", str(kept_file), "--set", qs.name, "--replace"))
+    qs.plans.mkdir(parents=True, exist_ok=True)
+    next_csv = qs.plans / "stages.next.csv"
+    lt_stages.write_stages_csv(next_csv, rows)
+    try:
+        run(python_cmd("3-generate/generate-plans.py", "--set", qs.name, "--all-stages", "--stages-csv", str(next_csv)))
+    except UserError:
+        next_csv.unlink(missing_ok=True)
+        raise
+    next_csv.replace(qs.plans / "stages.csv")
+    wanted = {r["plan_file"] for r in rows}
+    for old in qs.plans.glob("loadtest-*.json"):
+        if old.name not in wanted:
+            old.unlink()  # a stage removed from LOADTEST_USERS must not stay runnable
+    say(f"\nPrepared stages: {', '.join(s.name for s in stages)}")
+    say("Next: loadtest smoke   (1 user, every query once), then loadtest run <stage>")
+
+
+# ------------------------------------------------------------- run
+
+def query_count(plan: Path) -> int:
+    try:
+        return len(json.loads(plan.read_text(encoding="utf-8")).get("queries") or [])
+    except (OSError, ValueError):
+        return 0
+
+
+def list_stages(qs: _paths.QuerySet) -> None:
+    rows = lt_stages.prepared_stages(qs.plans)
+    if not rows:
+        raise UserError(f"Set {qs.name} has no prepared stages. Run: loadtest prepare")
+    say(f"Prepared stages of set {qs.name}:")
+    for r in rows:
+        n = query_count(qs.plans / r["plan_file"])
+        users = int(r["users_max"])
+        say(f"  {lt_stages.stage_name_of(r):<6} {users:>5} users x {n} queries = {users * n:>7} queries   {r['purpose']}")
+    say("Run one with: loadtest run <stage>, e.g. loadtest run 1u")
+
+
+def find_stage(qs: _paths.QuerySet, name: str) -> dict:
+    try:
+        wanted = lt_stages.parse_stage_name(name)
+    except ValueError as exc:
+        raise UserError(str(exc)) from exc
+    for r in lt_stages.prepared_stages(qs.plans):
+        if r["stage"] == wanted.stage_id:
+            return r
+    entry = f"{wanted.users}{'b' if wanted.burst else ''}"
+    raise UserError(f"{wanted.name} is not prepared for set {qs.name}. Add {entry} to LOADTEST_USERS in config/.env "
+                    "and run: loadtest prepare")
+
+
+def _run_command(plan: Path, opts: dict) -> list[str]:
+    """run-test.py with the Python of .venv (Locust is installed there)."""
+    try:
+        python = lt_venv.ensure()
+    except lt_venv.VenvError as exc:
+        raise UserError(f"Locust is not installed: {exc}. Fix it, then run: loadtest setup") from exc
+    cmd = [str(python), str(REPO_ROOT / "scripts" / "4-run" / "run-test.py"), rel(plan), "--mode", opts["mode"]]
+    if opts.get("timeout"):
+        cmd += ["--timeout", str(opts["timeout"])]
+    if opts.get("ui"):
+        cmd.append("--ui")
+    if (opts.get("processes") or 1) > 1:
+        if IS_WINDOWS:
+            raise UserError("--processes does not work on Windows. Run without it: one process handles 100 users.")
+        cmd += ["--processes", str(opts["processes"])]
+    if opts.get("duration"):
+        cmd += ["--duration", opts["duration"]]
+    for item in opts.get("vars") or []:
+        cmd += ["--var", item]
+    if opts.get("insecure"):
+        cmd.append("--insecure")
+    return cmd
+
+
+def _confirm_big(qs: _paths.QuerySet, row: dict, assume_yes: bool) -> None:
+    users = int(row["users_max"])
+    if users < CONFIRM_FROM_USERS:
+        return
+    total = users * query_count(qs.plans / row["plan_file"])
+    host = env("ATSCALE_API_BASE") or "AtScale"
+    if not confirm(f"This sends about {total:,} queries from {users} users to {host} and its warehouse. Continue?", assume_yes):
+        raise UserError("Stopped before the run.")
+
+
+def run_stage(qs: _paths.QuerySet, name: str, *, skip_check: bool, assume_yes: bool, strict: bool,
+              insecure: bool, **opts) -> int:
+    """Run one stage. opts: mode, timeout, ui, processes, duration, vars (see _run_command)."""
+    row = find_stage(qs, name)
+    goal_check = lt_check.check_goals()
+    if goal_check.status == "FAIL":  # also with --skip-check: a bad goal would only show after the load
+        raise UserError(f"{goal_check.detail}. {goal_check.fix}")
+    if not skip_check:
+        say("Preflight check (skip with --skip-check):")
+        if not lt_check.print_results(lt_check.run_checks(qs, insecure)):
+            raise UserError("The preflight check failed: no load was sent.")
+    if not opts.get("duration"):
+        _confirm_big(qs, row, assume_yes)
+    elif not confirm(f"This repeats all queries with {row['users_max']} users for {opts['duration']}. Continue?", assume_yes):
+        raise UserError("Stopped before the run.")
+    before = set(ARCHIVE_DIR.glob("*/run-info.json"))
+    plan = qs.plans / row["plan_file"]
+    run(_run_command(plan, {**opts, "insecure": insecure}))
+    new = sorted(set(ARCHIVE_DIR.glob("*/run-info.json")) - before, key=lambda p: p.stat().st_mtime)
+    if not new:
+        raise UserError("The run finished, but no archived run was found in results-archive/.")
+    return verdict(new[-1].parent, strict)
+
+
+def verdict(run_dir: Path, strict: bool) -> int:
+    info = json.loads((run_dir / "run-info.json").read_text(encoding="utf-8"))
+    head = info.get("headline") or {}
+    say(f"\nRun folder: {rel(run_dir)}")
+    if head.get("samples") and head.get("errors") == head.get("samples"):
+        say("Every query failed: this is a setup problem, not a load result. Run: loadtest check")
+        return EXIT_ALL_FAILED
+    goals = head.get("goals")
+    if not goals:
+        say("No goals set (LOADTEST_GOALS in config/.env), so there is no verdict.")
+        return 0
+    say(f"Goals ({goals.get('source')}): {'PASS' if goals.get('passed') else 'FAIL'}")
+    for r in goals.get("rows") or []:
+        say(f"  {'PASS' if r.get('met') else 'FAIL':<5} {r.get('goal'):<16} observed {r.get('observed')}")
+    for name in ("executive-summary.html", "summary-report.html"):
+        if (run_dir / name).exists():
+            say(f"Report: {rel(run_dir / name)}")
+    return EXIT_GOALS_MISSED if strict and not goals.get("passed") else 0
+
+
+# ------------------------------------------------------------- report
+
+def resolve_run_dir(value: str | None) -> Path:
+    if value:
+        path = Path(value)
+        path = path if path.is_absolute() else (REPO_ROOT / path)
+        if not (path / "results.csv").is_file():
+            raise UserError(f"{value}: no results.csv in that folder")
+        return path.resolve()
+    runs = sorted(ARCHIVE_DIR.glob("*/run-info.json"), key=lambda p: p.stat().st_mtime)
+    if not runs:
+        raise UserError("No archived runs yet.")
+    return runs[-1].parent
+
+
+DEFAULT_STAGES_DIR = REPO_ROOT / "scripts" / "defaults"
+
+
+def _recorded_stages_csv(recorded: str | None) -> Path:
+    """The stages file a run recorded in run-info.json. Runs from before the
+    move of config/stages/ name a path that is gone: use the file of the
+    same name in scripts/defaults/ then."""
+    if not recorded:
+        return DEFAULT_STAGES_DIR / "stages-loadtest-allqueries.csv"
+    path = REPO_ROOT / recorded
+    return path if path.is_file() else DEFAULT_STAGES_DIR / Path(recorded).name
+
+
+def report(value: str | None) -> None:
+    run_dir = resolve_run_dir(value)
+    info = json.loads((run_dir / "run-info.json").read_text(encoding="utf-8")) if (run_dir / "run-info.json").is_file() else {}
+    archived = run_dir / "stages.csv"  # the stages as they were for this run
+    stages_csv = archived if archived.is_file() else _recorded_stages_csv(info.get("stages_csv"))
+    run(python_cmd("5-report/build-report.py", "--results-dir", str(run_dir), "--stages-csv", str(stages_csv)))
+    if info:
+        # Keep the verdict in run-info.json in step with the rebuilt report (goals may have changed).
+        summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+        goals = (summary.get("meta") or {}).get("goals")
+        head = info.setdefault("headline", {})
+        head.pop("goals", None)
+        if goals:
+            head["goals"] = {"passed": goals.get("passed"), "source": goals.get("source"),
+                             "rows": [{"goal": r.get("goal"), "observed": r.get("observed_text"), "met": r.get("met")}
+                                      for r in goals.get("rows") or []]}
+        (run_dir / "run-info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+    say(f"Report rebuilt in {rel(run_dir)}")

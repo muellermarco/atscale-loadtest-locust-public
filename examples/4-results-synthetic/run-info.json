@@ -1,0 +1,49 @@
+{
+  "archived_at": "2026-12-17T12:53:35Z",
+  "plan": "examples/3-ready/locust/loadtest-10u-allqueries.json",
+  "query_set": null,
+  "label": "synthetic",
+  "stage_id": "loadtest-10u",
+  "stages_csv": "scripts/defaults/stages-loadtest-allqueries.csv",
+  "run_window": {
+    "start": "2026-12-07T09:30:00Z",
+    "end": "2026-12-07T09:30:16Z"
+  },
+  "xmla_host": "https://<host>",
+  "catalog": "SET_CATALOG_NAME",
+  "model": "SET_MODEL_NAME",
+  "diagnostics": "skipped",
+  "report": "built",
+  "headline": {
+    "samples": 40,
+    "errors": 0,
+    "error_pct": 0.0,
+    "median_ms": 599,
+    "p90_ms": 884,
+    "p95_ms": 940,
+    "p99_ms": 1130,
+    "max_ms": 1130,
+    "throughput_qps": 2.8,
+    "executive_summary": {
+      "overall_pass": false,
+      "success_rate": 1.0,
+      "p95_all_ms": 940.0,
+      "p99_all_ms": 1130.0,
+      "throughput_success_qps": 2.7997480226779587,
+      "cache_hit_rate": null,
+      "monitoring_coverage": 0.0
+    }
+  },
+  "executor": "synthetic timings (no Locust run)",
+  "files": [
+    "atscale-dashboard.html",
+    "executive-summary.html",
+    "executive-summary.json",
+    "results.csv",
+    "run-window.json",
+    "stages.csv",
+    "summary-report.html",
+    "summary-report.md",
+    "summary.json"
+  ]
+}
