@@ -1,0 +1,4 @@
+# Packages for deploy/airflow/pod_steps.py (Azure Blob sync), installed into
+# the image's system Python. Locust stays in .venv (requirements.txt).
+azure-identity==1.27.1
+azure-storage-blob==12.31.1
