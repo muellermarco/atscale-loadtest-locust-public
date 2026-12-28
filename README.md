@@ -28,6 +28,7 @@ AtScale provides this repository as sample code, as is, without warranty or supp
 - [Read the results](#read-the-results)
 - [Query file format](#query-file-format)
 - [Run single queries in Postman](#run-single-queries-in-postman)
+- [Run from Airflow](#run-from-airflow)
 - [Reference: plans, pacing and diagnostics](#reference-plans-pacing-and-diagnostics)
 - [Repository layout](#repository-layout)
 - [Disclaimer](#disclaimer)
@@ -637,6 +638,10 @@ newman run queries/3-ready/postman/<set>/<set>.postman_collection.json \
   --env-var "CatalogName=$ATSCALE_SCHEMA" --env-var "ModelName=$ATSCALE_TABLE"
 ```
 
+## Run from Airflow
+
+[deploy/airflow/](deploy/airflow/README.md) runs the load test from Apache Airflow on AKS. A daily DAG exports a fresh query set and runs the smoke test. A second DAG, triggered by hand, runs the load stages. Each run starts one Kubernetes pod and stores the query sets and results in Azure Blob Storage.
+
 ## Reference: plans, pacing and diagnostics
 
 You do not need this section for a normal run.
@@ -729,6 +734,7 @@ results-archive/                 one folder per run (not committed in this repos
 share/                           bundles from loadtest share (not committed)
 engine-settings.txt              AtScale engine settings of our reference runs
 docs/img/                        images for this README
+deploy/airflow/                  Airflow DAGs, pod image and Kubernetes manifests (see deploy/airflow/README.md)
 ```
 
 `scripts/README.md` describes each script. Each script also has `--help`.
