@@ -64,7 +64,6 @@ import argparse
 import csv
 import json
 import re
-import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -75,6 +74,7 @@ from pathlib import Path
 import sys as _sys, pathlib as _pathlib
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1] / "lib"))
 import _env
+import tls
 
 REPO_ROOT = _env.REPO_ROOT
 RESULTS_DIR = REPO_ROOT / "results"
@@ -157,11 +157,7 @@ def targets_in_samples(samples_path: Path) -> set[tuple[str, str]]:
 
 
 def fetch_monitoring(api_base: str, headers: dict, start: str, end: str | None, max_inbound: int, include_query_text: bool, insecure: bool, timeout: float) -> list[dict]:
-    ctx = None
-    if insecure:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+    ctx = tls.context(insecure)
 
     params = {
         "queryStartTimeFrom": _to_millis_iso(start),

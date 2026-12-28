@@ -66,6 +66,7 @@ from locust.runners import MasterRunner, WorkerRunner
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import pgwire  # noqa: E402  (imported after gevent patched the socket module)
+import tls  # noqa: E402
 
 log = logging.getLogger("atscale-loadtest")
 
@@ -215,16 +216,11 @@ def _proxy() -> tuple[str | None, int | None]:
 def _ssl_context_factory():
     if INSECURE:
         return insecure_ssl_context_factory
-    cafile = os.environ.get("CA_BUNDLE") or None
-    if cafile is None:
-        try:
-            import certifi  # installed with Locust (requests)
-            cafile = certifi.where()
-        except ImportError:
-            cafile = None  # the system trust store
+    tls.context(factory=gevent.ssl.create_default_context)  # fail at start, not per request, on a bad CA_BUNDLE
 
     def factory() -> ssl.SSLContext:
-        return gevent.ssl.create_default_context(cafile=cafile)
+        # The same trust as `loadtest check`: system store + certifi + CA_BUNDLE (scripts/lib/tls.py).
+        return tls.context(factory=gevent.ssl.create_default_context)
     return factory
 
 

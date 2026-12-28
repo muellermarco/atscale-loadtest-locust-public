@@ -11,7 +11,6 @@ all of those targets instead, with a count per target.
 """
 import argparse
 import json
-import ssl
 import time
 import urllib.parse
 import urllib.request
@@ -19,6 +18,7 @@ import urllib.request
 import sys as _sys, pathlib as _pathlib
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1] / "lib"))
 import _env
+import tls
 import _paths
 
 REPO_ROOT = _env.REPO_ROOT
@@ -77,11 +77,7 @@ def baseline(days: int, insecure: bool, set_name: str | None = None) -> None:
     if model_id:
         params["modelId"] = model_id
 
-    ctx = None
-    if insecure:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+    ctx = tls.context(insecure)
 
     all_results = []
     page = 1  # API is 1-indexed; page=0 is a 400 validation error (confirmed live)

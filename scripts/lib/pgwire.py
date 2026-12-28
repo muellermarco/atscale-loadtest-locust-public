@@ -38,6 +38,8 @@ import struct
 import time
 from urllib.parse import parse_qs, urlsplit
 
+import tls
+
 
 class PgError(Exception):
     """An ErrorResponse from the server, or a protocol step this client does not support."""
@@ -113,7 +115,7 @@ def _tls_context(sslmode: str, insecure: bool) -> ssl.SSLContext:
     """Certificate checks as the PostgreSQL JDBC driver does them:
     prefer and require encrypt without verifying the certificate; verify-ca and
     verify-full verify it. --insecure turns verification off for every mode."""
-    ctx = ssl.create_default_context()
+    ctx = tls.context()
     if insecure or sslmode in ("prefer", "require"):
         # Same as pgjdbc for these modes: encrypted, but the certificate is not verified.
         ctx.check_hostname = False

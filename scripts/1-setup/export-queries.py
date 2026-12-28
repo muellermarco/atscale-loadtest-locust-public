@@ -91,7 +91,6 @@ import csv
 import hashlib
 import json
 import re
-import ssl
 import sys
 import time
 import urllib.error
@@ -103,6 +102,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import _env  # noqa: E402
+import tls  # noqa: E402
 import _paths  # noqa: E402
 
 REPO_ROOT = _env.REPO_ROOT
@@ -125,13 +125,7 @@ class ApiError(RuntimeError):
 # ---------------------------------------------------------------- HTTP
 
 def _ssl_context(insecure: bool):
-    if not insecure:
-        return None
-    print("WARNING: TLS certificate verification is disabled (--insecure).", file=sys.stderr)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    return tls.insecure_context(insecure)
 
 
 def get_json(url: str, headers: dict, ctx, timeout: float):

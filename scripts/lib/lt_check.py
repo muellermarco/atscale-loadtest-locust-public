@@ -33,6 +33,7 @@ import goals
 import lt_api
 import lt_venv
 import pgwire
+import tls
 from lt_common import ENV_PATH, env, say
 
 PROBE_TIMEOUT_SEC = 60
@@ -96,6 +97,18 @@ def check_config() -> Result:
 
 
 # ------------------------------------------------------------- AtScale API
+
+def check_tls(insecure: bool) -> Result:
+    """The trust the Locust users get (scripts/lib/tls.py); every probe below uses the same rule."""
+    if insecure:
+        return Result("WARN", "TLS trust", "certificate checks are off (--insecure)",
+                      "Use --insecure only for self-signed demo instances.")
+    try:
+        tls.context()
+    except tls.CaBundleError as exc:
+        return Result("FAIL", "TLS trust", str(exc)[:160], "Set CA_BUNDLE in config/.env to a PEM file with the CA certificates.")
+    return Result("PASS", "TLS trust", tls.describe())
+
 
 def check_api(insecure: bool) -> tuple[Result, list[dict] | None]:
     started = time.monotonic()
@@ -232,9 +245,13 @@ def check_xmla(targets: list[Target], probes: dict, insecure: bool) -> list[Resu
         if ok:
             results.append(Result("PASS", name, f"{what} in {took:.1f}s"))
         else:
-            fix = ("The query did not finish within 60 s: check the warehouse (running, not suspended, not queued) before a load test."
-                   if "imeout" in detail or "timed out" in detail else
-                   "A 404 on every request means the XMLA token in XMLA_ENDPOINT is wrong or stale: copy the URL again (loadtest init).")
+            if "CERTIFICATE_VERIFY_FAILED" in detail:
+                fix = ("The AtScale certificate comes from a CA that is not trusted. Set CA_BUNDLE in config/.env to a PEM file "
+                       "with that CA (README: Set up the network for the load).")
+            elif "imeout" in detail or "timed out" in detail:
+                fix = "The query did not finish within 60 s: check the warehouse (running, not suspended, not queued) before a load test."
+            else:
+                fix = "A 404 on every request means the XMLA token in XMLA_ENDPOINT is wrong or stale: copy the URL again (loadtest init)."
             results.append(Result("FAIL", name, f"{what}: {detail}", fix))
     return results
 
@@ -274,6 +291,9 @@ def set_languages(qs: _paths.QuerySet | None) -> set[str]:
 
 def run_checks(qs: _paths.QuerySet | None, insecure: bool = False) -> list[Result]:
     results = [check_python(), check_locust(), check_goals(), check_config()]
+    if results[-1].status == "FAIL":
+        return results
+    results.append(check_tls(insecure))
     if results[-1].status == "FAIL":
         return results
     api_result, cats = check_api(insecure)

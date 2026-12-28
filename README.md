@@ -286,9 +286,18 @@ Over this endpoint, AtScale shows each catalog as a schema and each model as a t
 
 ### Set up the network for the load (optional)
 
-The XMLA requests check the TLS certificate of AtScale against the certifi bundle that comes with Locust.
+Every client of the test checks the TLS certificate of AtScale the same way: `loadtest check`, the export, the Locust users and the diagnostics. They trust the operating system's certificate store, the certifi bundle that comes with Locust, and the PEM file in `CA_BUNDLE`, if you set one. On Windows, a company root CA that Windows trusts therefore works without `CA_BUNDLE`. `loadtest check` shows the trust sources in the line `TLS trust`.
 
-- If AtScale uses a certificate from your company's own CA, set `CA_BUNDLE` in `config/.env` to a PEM file with that CA.
+- If AtScale uses a certificate from a CA that the operating system does not trust, set `CA_BUNDLE` in `config/.env` to a PEM file with that CA. `CA_BUNDLE` adds to the other sources.
+- On Windows, you can export the trusted root CAs of the machine to a PEM file with PowerShell, in the repository folder:
+
+  ```powershell
+  Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root |
+    ForEach-Object { "-----BEGIN CERTIFICATE-----"; [Convert]::ToBase64String($_.RawData, 'InsertLineBreaks'); "-----END CERTIFICATE-----" } |
+    Set-Content -Encoding ascii config\ca-bundle.pem
+  ```
+
+  Then set `CA_BUNDLE` to the full path of `config\ca-bundle.pem`.
 - If the test machine reaches AtScale only through a proxy, set `HTTPS_PROXY=http://<proxy-host>:<port>`. A proxy with a user name and password is not supported. The SQL connections do not use the proxy.
 - For a demo instance with a self-signed certificate, add `--insecure` to the `loadtest` command. This turns off the certificate check for every request. Do not use it for a customer instance.
 

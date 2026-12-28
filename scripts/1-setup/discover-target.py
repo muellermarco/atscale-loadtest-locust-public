@@ -32,22 +32,17 @@ import argparse
 import json
 import os
 import re
-import ssl
 import sys
 import urllib.request
 
 import sys as _sys, pathlib as _pathlib
 _sys.path.insert(0, str(_pathlib.Path(__file__).resolve().parents[1] / "lib"))
 import _env
+import tls
 
 
 def _ssl_context(insecure: bool):
-    if not insecure:
-        return None
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    return tls.context(insecure)
 
 
 def _xmla_discover(xmla_endpoint: str, request_type: str, restrictions: dict, catalog: str | None, insecure: bool) -> str:
