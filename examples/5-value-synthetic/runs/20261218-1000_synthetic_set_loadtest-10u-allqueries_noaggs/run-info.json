@@ -1,0 +1,1 @@
+{"query_set": "synthetic_set", "label": "noaggs", "stage_id": "loadtest-10u", "run_window": {"start": "2026-12-18T10:00:00Z", "end": "2026-12-18T10:20:00Z"}, "catalog": "Sales", "model": "Internet Sales"}

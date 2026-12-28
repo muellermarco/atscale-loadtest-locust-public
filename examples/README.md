@@ -16,6 +16,7 @@ gitignored. The examples have no set level: each folder holds one example.
 | `3-ready/locust/` | Output of step 1 | `generate-plans.py` | The 10-user Locust plan and the query manifest |
 | `3-ready/postman/` | Optional | `generate-postman.py` | The Postman collection built from the 10-user plan |
 | `4-results-synthetic/` | Output of steps 2 to 5 | `process-results.py` on a synthetic `results.csv` | The report files and `run-info.json` of one archived run |
+| `5-value-synthetic/` | Value report | `build-value-report.py` on runs from `tests/value_fixture.py` | The value report (`value-report.html`, `value-summary.json`) and the seven archived runs it compares |
 | `multi-target/` | Steps 0, 1 and Postman | The same scripts | A set with two catalogs and two models: the export with `catalogName`, the 10-user plan with `CatalogName_1`/`ModelName_1` and `CatalogName_2`/`ModelName_2`, the manifest and the Postman collection |
 
 ## Limits of the examples
@@ -31,6 +32,9 @@ gitignored. The examples have no set level: each folder holds one example.
   the phase breakdown shows `n/a` and the executive summary shows the SLA
   as not met (diagnostics coverage is 0 %). Use it to see the file layout,
   not as a performance figure.
+- `5-value-synthetic/` also comes from generated timings and diagnostics
+  (eight made-up queries). Its savings, hours and euro figures show the
+  layout of the value report. They are not results.
 
 ## Reproduce the examples
 
@@ -48,6 +52,13 @@ For the multi-target example:
 python3 scripts/2-convert/convert-queries.py from-json examples/multi-target/1-extracted/example-queries.json --set example-multi --replace --source example
 python3 scripts/3-generate/generate-plans.py --set example-multi --users 10 --stage-id loadtest-10u --think-time 0.75 --out "$PWD/examples/multi-target/3-ready/locust/loadtest-10u-allqueries.json"
 python3 scripts/3-generate/generate-postman.py --set example-multi --plan examples/multi-target/3-ready/locust/loadtest-10u-allqueries.json --out examples/multi-target/3-ready/postman/atscale-xmla-queries.postman_collection.json
+```
+
+For the value report example:
+
+```bash
+python3 tests/value_fixture.py examples/5-value-synthetic/runs
+python3 scripts/5-report/build-value-report.py --set synthetic_set --archive-dir examples/5-value-synthetic/runs --out examples/5-value-synthetic --queries-per-day 4000 --eur-per-hour 8 --current-p95 14s --current-label "SSAS today" --baseline /nonexistent
 ```
 
 The multi-target set needs no `--xmla-catalog`: each record carries its `catalogName`. The TPC-DS query is synthetic and was not replayed.

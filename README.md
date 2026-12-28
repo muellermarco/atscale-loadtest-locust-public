@@ -26,6 +26,7 @@ AtScale provides this repository as sample code, as is, without warranty or supp
 - [Test several models in one run](#test-several-models-in-one-run)
 - [Run a test](#run-a-test)
 - [Read the results](#read-the-results)
+- [Show the value of AtScale](#show-the-value-of-atscale)
 - [Query file format](#query-file-format)
 - [Run single queries in Postman](#run-single-queries-in-postman)
 - [Run from Airflow](#run-from-airflow)
@@ -84,7 +85,9 @@ On Windows, type `loadtest.bat`. On macOS and Linux, type `./loadtest.sh`. The s
 | `loadtest merge <set> <set> ...` | Combines sets into a new one: the same statement is counted once, with the executions added up. The review decisions carry over |
 | `loadtest prepare` | Converts the queries with `keep=yes` and creates one plan per stage. `--users 1,50` overrides `LOADTEST_USERS` once |
 | `loadtest smoke` | Runs the 1-user stage |
-| `loadtest run <stage>` | Runs one stage, then fetches the diagnostics, builds the report and archives the run. Without a stage, it lists the stages. Options: `--mode`, `--timeout`, `--ui`, `--processes`, `--duration`, `--var` (see [Run options](#run-options)) |
+| `loadtest run <stage>` | Runs one stage, then fetches the diagnostics, builds the report and archives the run. Without a stage, it lists the stages. Options: `--mode`, `--timeout`, `--ui`, `--processes`, `--duration`, `--var`, `--label` (see [Run options](#run-options)) |
+| `loadtest suite value` | Runs the stages of the value report in a fixed order, then builds the report. Asks once before it starts. `--with-cache` adds 50 users with the result cache. See [Show the value of AtScale](#show-the-value-of-atscale) |
+| `loadtest value [<run folder> ...]` | Builds the value report from the archived runs of the current set. Run folders you name replace the automatic pick |
 | `loadtest report [<run folder>]` | Builds the report of an archived run again, for example after a change of `LOADTEST_GOALS` |
 | `loadtest share` | Writes a ZIP file to `share/` with the reports and the timings of the current set's runs. `--all` takes every set, `--anonymize` replaces catalog and model names |
 | `loadtest status` | Shows the current set, what is done and the next command |
@@ -518,7 +521,7 @@ The report shows the cache hit rate that AtScale measured, so you can check that
 | `--duration <time>` | Soak test: every user repeats the query sequence until the time ends, for example `30m` or `2h` |
 | `--var <name>=<value>` | Changes a plan variable for this run: `CatalogName`, `ModelName`, `CatalogName_N`, `ModelName_N` or `Label` |
 | `--insecure` | No TLS certificate check (self-signed demo instances only) |
-| `--label <text>` | `run-test.py` only: the suffix of the archive folder (default: the mode) |
+| `--label <text>` | The suffix of the archive folder (default: the mode). A label that starts with `warmup` marks a warm-up run for the value report |
 | `--skip-diagnostics` | `run-test.py` only: does not call the AtScale API after the run |
 
 To change the user count, add the count to `LOADTEST_USERS` and run `loadtest prepare` again.
@@ -585,6 +588,52 @@ We derived the Outbound and Result processing mapping from real queries. It is n
 To compare two runs, keep the AtScale engine settings the same. `engine-settings.txt` lists the connection pool settings of our reference runs.
 
 To compare the test load with real usage, run `python3 scripts/5-report/baseline-query-volume.py --days 1`. It writes the real query volume of the last day to `results/baseline-query-volume.json`.
+
+## Show the value of AtScale
+
+The value report compares runs of one query set. It shows how much waiting time the AtScale aggregates save, how much warehouse query time they save, and whether query times stay stable as users grow. It is written for the customer: page 1 has the result for an executive, and the appendix has the numbers behind it for an architect.
+
+Caution: the suite sends every query of the `noaggs` steps to the warehouse tables. This costs the most warehouse compute. Agree on the test window with the warehouse owner.
+
+1. Add `1`, `10` and `50` to `LOADTEST_USERS` in `config/.env`.
+2. Run `loadtest prepare`.
+3. Optional: set the inputs for the yearly projection (see the table below).
+4. Run `loadtest suite value`.
+   Result: the command lists the runs and the query count, asks once, runs the stages, and builds the report.
+5. Open `results-archive/value_<YYYYMMDD-HHMM>_<set>/value-report.html`.
+
+The suite runs these stages in this order:
+
+| Step | Stage | Mode | Why |
+|---|---|---|---|
+| 1 | 1u | `nocache`, label `warmup-nocache` | First touch: AtScale builds the aggregates while the queries arrive |
+| 2, 3 | 1u, 10u | `noaggs` | The warehouse alone, the baseline for the savings |
+| 4 to 6 | 1u, 10u, 50u | `nocache` | Aggregates without the result cache, the stability curve |
+| 7 (with `--with-cache`) | 50u | `cache` | Normal operation with the result cache |
+
+The suite has no `noaggs` run at 50 users, because it is expensive and can time out.
+
+You can also run the stages one by one with `loadtest run`, then run `loadtest value`. The report takes the latest archived run for each mode and user count of the set.
+
+How the report calculates the numbers:
+- The report matches each query across runs by its query id. Saved time is the mean time in `noaggs` minus the mean time in `nocache`, at the same user count. The headline comes from 1 user.
+- User wait time comes from the client timings. Warehouse time comes from the AtScale Outbound phase, so it needs the AtScale diagnostics.
+- A query that is faster without aggregates counts as a negative saving. The report says how many there are.
+- Stability passes when the P95 at the most users is at most 1.5 times the P95 at 1 user, and no `nocache` run has more than 1 % errors.
+- A section without the runs it needs says "not measured" and gives the command for the missing run. The report does not estimate the missing numbers.
+
+These optional keys in `config/.env` set the projection and the goals. `build-value-report.py` takes the same values as flags, for example `--current-p95 12s`.
+
+| Key | Example | Meaning |
+|---|---|---|
+| `VALUE_QUERIES_PER_DAY` | `4000` | Real queries per day. Empty: the report reads `results/baseline-query-volume.json` from `baseline-query-volume.py --days 30`. Without either, the report has no yearly projection |
+| `VALUE_WORKING_DAYS` | `250` | Working days per year (default 250) |
+| `VALUE_WAREHOUSE_EUR_PER_HOUR` | `8` | Warehouse price per hour. Empty: the report shows no euro figure. The figure is an upper bound, because billing depends on uptime and concurrency |
+| `VALUE_CURRENT_P95`, `VALUE_CURRENT_LABEL` | `14s`, `SSAS today` | The P95 of the current solution, as a reference line in the chart |
+| `VALUE_STABILITY_MAX_RATIO` | `1.5` | The stability goal: P95 at the most users divided by P95 at the fewest |
+| `VALUE_MAX_ERROR_PCT` | `1` | The highest error rate, in %, that still passes |
+
+`examples/5-value-synthetic/` has a value report built from synthetic runs.
 
 ## Query file format
 
@@ -718,7 +767,7 @@ scripts/1-setup/                 discover-target.py, export-queries.py
 scripts/2-convert/               convert-queries.py (step 0)
 scripts/3-generate/              generate-plans.py (step 1), generate-postman.py
 scripts/4-run/                   run-test.py and locustfile.py (step 2)
-scripts/5-report/                process-results.py (steps 3 to 5), fetch-query-diagnostics.py, build-report.py, baseline-query-volume.py
+scripts/5-report/                process-results.py (steps 3 to 5), fetch-query-diagnostics.py, build-report.py, baseline-query-volume.py, build-value-report.py
 scripts/defaults/                default stage files for the manual steps; loadtest prepare writes its own from LOADTEST_USERS
 scripts/lib/                     shared helpers: .env, query sets, pgwire.py (SQL client), lt_venv.py (Locust environment)
 scripts/new-customer-repo.sh     creates your private copy on GitHub
