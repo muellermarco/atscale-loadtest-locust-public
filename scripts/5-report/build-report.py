@@ -609,6 +609,8 @@ DASHBOARD_STYLE = """
   --baseline:       #c3c2b7;
   --border:         rgba(11,11,11,0.10);
   --phase-1: #2a78d6; --phase-2: #eb6834; --phase-3: #1baf7a; --phase-4: #eda100;
+  --phase-wait: #6a4ce2; --outside: #a3a29b;
+  --verdict-bg: #f1eefc; --verdict-border: #6a4ce2;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -622,6 +624,8 @@ DASHBOARD_STYLE = """
     --baseline:       #383835;
     --border:         rgba(255,255,255,0.10);
     --phase-1: #3987e5; --phase-2: #d95926; --phase-3: #199e70; --phase-4: #c98500;
+    --phase-wait: #9887ef; --outside: #6b6a65;
+    --verdict-bg: #1f1b33; --verdict-border: #9887ef;
   }
 }
 * { box-sizing: border-box; }
@@ -648,6 +652,16 @@ svg text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
 .phase-2 { fill: var(--phase-2); stroke: var(--phase-2); background: var(--phase-2); }
 .phase-3 { fill: var(--phase-3); stroke: var(--phase-3); background: var(--phase-3); }
 .phase-4 { fill: var(--phase-4); stroke: var(--phase-4); background: var(--phase-4); }
+.phase-wait { fill: var(--phase-wait); stroke: var(--phase-wait); background: var(--phase-wait); }
+.outside { fill: var(--outside); stroke: var(--outside); background: var(--outside); }
+.bar-value { fill: var(--text-primary); font-size: 12px; font-weight: 600; }
+.verdict { background: var(--verdict-bg); border-left: 4px solid var(--verdict-border); border-radius: 8px; padding: 14px 18px; margin: 0.5rem 0 1rem; font-size: 0.9rem; line-height: 1.5; }
+.verdict-kicker { color: var(--text-secondary); font-size: 0.8rem; }
+.verdict-title { font-size: 1.2rem; font-weight: 600; margin: 2px 0 6px; }
+.verdict p { margin: 0 0 8px; }
+.verdict-checks { font-weight: 600; margin-top: 6px; }
+.verdict ul { margin: 4px 0 8px 1.1rem; padding: 0; }
+.verdict-note { color: var(--text-secondary); font-size: 0.8rem; }
 .trend-line { fill: none; stroke-width: 2; }
 .trend-marker { stroke: var(--surface-1); stroke-width: 1.5; }
 .trend-label { font-size: 11px; font-weight: 600; fill: var(--text-secondary); }
@@ -816,7 +830,294 @@ def _data_table_html(rows: list[dict]) -> str:
     return f'<table class="data-table">{head}{"".join(body_rows)}</table>'
 
 
-def render_dashboard_html(rows: list[dict], meta: dict, diagnostics: list[dict]) -> str:
+# --- Bottleneck analysis (one run is enough) -------------------------------
+# AtScale's monitoring data splits each query into phases. Outbound holds the
+# queue wait before the first subquery started (warehouse_wait_ms, from
+# subqueriesFirstWaitDuration) plus the subquery execution, so the page
+# splits Outbound into those two. A wait before a subquery that AtScale served
+# from its cache cannot be warehouse queuing: the warehouse was not involved.
+PARTS = [  # key, label, css class; also the stack order left to right
+    ("inbound", "Inbound Query", "phase-1"),
+    ("planning", "Planning", "phase-2"),
+    ("wait", "Queue wait", "phase-wait"),
+    ("exec", "Execution", "phase-3"),
+    ("result", "Result Processing", "phase-4"),
+]
+PART_LABEL = {k: label for k, label, _ in PARTS}
+PART_CLASS = {k: cls for k, _, cls in PARTS}
+OUTSIDE_LABEL = "Outside AtScale"
+MAIN_BOTTLENECK_SHARE = 0.5
+HISTOGRAM_EDGES_MS = [0, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 60000]
+WATERFALL_QUERIES = 15
+
+CAUSES = {
+    ("wait", True): (
+        "Queue inside AtScale",
+        "Queries waited before their subquery started, although AtScale served the subquery from its cache. "
+        "The warehouse was not involved, so the queue is in AtScale.",
+        ["Check the concurrency limits of the AtScale connection to the warehouse (connection pool, concurrent queries).",
+         "Check the CPU and memory of the AtScale engine during the run window."]),
+    ("wait", False): (
+        "Queue before the warehouse",
+        "Queries waited before their warehouse subquery started. Either the warehouse queued them, "
+        "or the AtScale connection pool to the warehouse was full.",
+        ["Compare with the warehouse's own queue time for the run window: Databricks query history "
+         "(waiting for compute, waiting at capacity), Snowflake QUERY_HISTORY (QUEUED_OVERLOAD_TIME), BigQuery job slot waits.",
+         "If the warehouse shows no queue time, check the AtScale connection pool and concurrency limits."]),
+    ("exec", False): (
+        "Warehouse execution",
+        "The warehouse took the time to run the subqueries.",
+        ["Check whether the slow queries used an aggregate (column \"Aggregate\" in the table). Without one they scan base tables.",
+         "Check the warehouse size and its scaling settings."]),
+    ("exec", True): (
+        "Cache read",
+        "Reading results from the AtScale cache took the time.",
+        ["Check the size of the cached results and the engine memory."]),
+    ("planning", None): (
+        "AtScale engine: planning",
+        "The AtScale engine took the time to plan the queries.",
+        ["Check the CPU of the AtScale engine during the run window.",
+         "Check the model for expensive constructs (many-to-many relationships, complex calculated measures)."]),
+    ("inbound", None): (
+        "AtScale engine: inbound query",
+        "The AtScale engine took the time to receive and parse the queries.",
+        ["Check the CPU of the AtScale engine and the size of the inbound MDX, DAX or SQL."]),
+    ("result", None): (
+        "AtScale engine: result processing",
+        "The AtScale engine took the time to build the results.",
+        ["Check the result sizes (rows and cells) and the engine memory."]),
+}
+
+
+def decompose(d: dict, client_ms: float | None = None) -> dict | None:
+    """One diagnostics record split into the PARTS, in ms. None without phase events."""
+    ev = {e.get("name"): (e.get("duration") or 0.0) for e in d.get("events") or []}
+    if not ev:
+        return None
+    outbound = ev.get("Outbound", 0.0)
+    wait = min(d.get("warehouse_wait_ms") or 0.0, outbound)
+    parts = {"inbound": ev.get("Inbound Query", 0.0), "planning": ev.get("Planning", 0.0),
+             "wait": wait, "exec": outbound - wait, "result": ev.get("Result Processing", 0.0)}
+    total = d.get("duration") if d.get("duration") is not None else sum(parts.values())
+    dominant = max(parts, key=parts.get)
+    return {"id": d.get("queryId") or "?", "start": d.get("startTime") or "", "total": total, "parts": parts,
+            "dominant": dominant, "cache": cache_hit(d), "aggs": "AGGS" in (d.get("optimization") or []),
+            "failed": d.get("status") == "failed", "subqueries": d.get("subquery_count"),
+            "outside": max(client_ms - total, 0.0) if client_ms is not None else None}
+
+
+def cause_of(part: str, cache: bool) -> tuple[str, str, list[str]]:
+    return CAUSES.get((part, cache)) or CAUSES.get((part, None)) or CAUSES[(part, False)]
+
+
+def bottleneck_summary(queries: list[dict]) -> dict:
+    """Time per part summed over the queries, the shares, and the main cause."""
+    totals = {k: sum(q["parts"][k] for q in queries) for k in PART_LABEL}
+    wait_cache = sum(q["parts"]["wait"] for q in queries if q["cache"])
+    outside = [q["outside"] for q in queries if q["outside"] is not None]
+    all_time = sum(totals.values()) + sum(outside)
+    shares = {k: (v / all_time if all_time else 0.0) for k, v in totals.items()}
+    top = max(totals, key=totals.get)
+    cache_side = top in ("wait", "exec") and totals[top] and (
+        (wait_cache if top == "wait" else sum(q["parts"]["exec"] for q in queries if q["cache"])) / totals[top] >= 0.5)
+    return {"totals": totals, "shares": shares, "outside_total": sum(outside), "outside_n": len(outside),
+            "all_time": all_time, "top": top, "top_share": shares[top], "cache_side": bool(cache_side),
+            "wait_cache_share": (wait_cache / totals["wait"]) if totals["wait"] else 0.0}
+
+
+def _fmt_s(ms: float) -> str:
+    return f"{ms / 1000:,.1f} s" if ms >= 1000 else f"{ms:,.0f} ms"
+
+
+def _verdict_html(summary: dict, n: int, n_samples: int) -> str:
+    title, text, checks = cause_of(summary["top"], summary["cache_side"])
+    strength = "Main bottleneck" if summary["top_share"] >= MAIN_BOTTLENECK_SHARE else "Largest share, no single bottleneck"
+    extra = ""
+    if summary["top"] == "wait":
+        extra = (f' {summary["wait_cache_share"]:.0%} of the queue wait was before subqueries served from the AtScale cache.')
+    outside = ""
+    if summary["outside_n"]:
+        outside = (f'<p class="verdict-note">{OUTSIDE_LABEL} (client time minus AtScale time: network, TLS, ingress, '
+                   f'response transfer): {_fmt_s(summary["outside_total"])} in total, '
+                   f'{summary["outside_total"] / summary["all_time"]:.0%} of all time.</p>' if summary["all_time"] else "")
+    items = "".join(f"<li>{html.escape(c)}</li>" for c in checks)
+    return (f'<div class="verdict"><div class="verdict-kicker">{strength}: {summary["top_share"]:.0%} of the time</div>'
+            f'<div class="verdict-title">{html.escape(title)}</div>'
+            f'<p>{html.escape(text)}{html.escape(extra)}</p>{outside}'
+            f'<div class="verdict-checks">Next checks</div><ul>{items}</ul>'
+            f'<p class="verdict-note">Based on {n:,} queries with AtScale diagnostics'
+            f'{f" out of {n_samples:,} client samples" if n_samples else ""}. '
+            f'This is a pointer, not a proof: confirm it with the engine and warehouse metrics of the run window.</p></div>')
+
+
+def _share_bar(summary: dict) -> str:
+    """One horizontal bar: all query time of the run, split into the parts."""
+    W, H, left, right, bar_h, top = 820, 92, 8, 8, 34, 8
+    segs = [(PART_LABEL[k], PART_CLASS[k], summary["totals"][k]) for k in PART_LABEL]
+    if summary["outside_n"]:
+        segs.append((OUTSIDE_LABEL, "outside", summary["outside_total"]))
+    total = sum(v for _, _, v in segs) or 1.0
+    svg = [f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Share of query time per phase">']
+    x = left
+    for label, cls, v in segs:
+        w = (W - left - right) * v / total
+        if w <= 0:
+            continue
+        svg.append(f'<rect x="{x + 1:.1f}" y="{top}" width="{max(w - 2, 0.5):.1f}" height="{bar_h}" class="{cls}" rx="2">'
+                   f'<title>{label}: {_fmt_s(v)} ({v / total:.0%})</title></rect>')
+        if w >= 70:
+            svg.append(f'<text x="{x + 6:.1f}" y="{top + bar_h + 18}" class="axis-label">{label}</text>'
+                       f'<text x="{x + 6:.1f}" y="{top + bar_h + 32}" class="bar-value">{v / total:.0%}</text>')
+        x += w
+    svg.append("</svg>")
+    return "".join(svg)
+
+
+def _share_table(summary: dict, n: int) -> str:
+    rows = [(PART_LABEL[k], summary["totals"][k]) for k in PART_LABEL]
+    if summary["outside_n"]:
+        rows.append((OUTSIDE_LABEL, summary["outside_total"]))
+    body = "".join(f"<tr><td>{label}</td><td>{_fmt_s(v)}</td><td>{(v / summary['all_time'] if summary['all_time'] else 0):.1%}</td>"
+                   f"<td>{fmt_ms(v / n if n else None)}</td></tr>" for label, v in rows)
+    return f'<table class="data-table"><tr><th>Part</th><th>Total</th><th>Share</th><th>Avg per query</th></tr>{body}</table>'
+
+
+def _bin_label(lo: float, hi: float | None) -> str:
+    fmt = lambda v: f"{v / 1000:g} s" if v >= 1000 else f"{v:g} ms"  # noqa: E731
+    return f"≥ {fmt(lo)}" if hi is None else f"{fmt(lo)}–{fmt(hi)}"
+
+
+def histogram_bins(queries: list[dict]) -> list[dict]:
+    """Count per duration bin, split by the dominant part. Empty bins at both ends are dropped."""
+    edges = HISTOGRAM_EDGES_MS + [None]
+    bins = [{"label": _bin_label(edges[i], edges[i + 1]), "lo": edges[i], "hi": edges[i + 1],
+             "by_part": {k: 0 for k in PART_LABEL}} for i in range(len(edges) - 1)]
+    for q in queries:
+        for b in bins:
+            if q["total"] >= b["lo"] and (b["hi"] is None or q["total"] < b["hi"]):
+                b["by_part"][q["dominant"]] += 1
+                break
+    used = [i for i, b in enumerate(bins) if sum(b["by_part"].values())]
+    return bins[used[0]:used[-1] + 1] if used else []
+
+
+def _histogram_chart(bins: list[dict]) -> str:
+    W, H, left, right, top, bottom = 820, 300, 48, 16, 24, 44
+    plot_w, plot_h = W - left - right, H - top - bottom
+    max_n = max(sum(b["by_part"].values()) for b in bins)
+    step = max(1, math.ceil(max_n / 4))
+    y_max = step * math.ceil(max_n / step)
+    slot = plot_w / len(bins)
+    bar_w = min(64, slot - 8)
+    y = lambda v: top + plot_h - v / y_max * plot_h  # noqa: E731
+    svg = [f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Histogram of AtScale query durations">']
+    for t in range(0, y_max + 1, step):
+        svg.append(f'<line x1="{left}" y1="{y(t):.1f}" x2="{W - right}" y2="{y(t):.1f}" class="grid-line"/>'
+                   f'<text x="{left - 8}" y="{y(t):.1f}" class="axis-label" text-anchor="end" dominant-baseline="middle">{t}</text>')
+    for i, b in enumerate(bins):
+        x = left + i * slot + (slot - bar_w) / 2
+        acc = 0
+        for k in PART_LABEL:
+            c = b["by_part"][k]
+            if not c:
+                continue
+            y0, y1 = y(acc + c), y(acc)
+            svg.append(f'<rect x="{x:.1f}" y="{y0 + 1:.1f}" width="{bar_w:.1f}" height="{max(y1 - y0 - 2, 0.5):.1f}" '
+                       f'class="{PART_CLASS[k]}" rx="2"><title>{b["label"]}: {c} quer{"y" if c == 1 else "ies"} '
+                       f'mostly {PART_LABEL[k]}</title></rect>')
+            acc += c
+        if acc:
+            svg.append(f'<text x="{x + bar_w / 2:.1f}" y="{y(acc) - 6:.1f}" class="bar-total-label">{acc}</text>')
+        svg.append(f'<text x="{x + bar_w / 2:.1f}" y="{H - bottom + 18}" class="axis-label" text-anchor="middle">{b["label"]}</text>')
+    svg.append(f'<line x1="{left}" y1="{y(0):.1f}" x2="{W - right}" y2="{y(0):.1f}" class="baseline"/>'
+               f'<text x="{left - 40}" y="{top - 10}" class="axis-label">queries</text></svg>')
+    return "".join(svg)
+
+
+def _histogram_table(bins: list[dict]) -> str:
+    head = "<tr><th>AtScale duration</th><th>Queries</th>" + "".join(f"<th>Mostly {PART_LABEL[k]}</th>" for k in PART_LABEL) + "</tr>"
+    body = "".join(f"<tr><td>{b['label']}</td><td>{sum(b['by_part'].values())}</td>"
+                   + "".join(f"<td>{b['by_part'][k]}</td>" for k in PART_LABEL) + "</tr>" for b in bins)
+    return f'<table class="data-table">{head}{body}</table>'
+
+
+def _waterfall_chart(queries: list[dict]) -> str:
+    """The slowest queries, one row each: the parts one after the other on one time axis."""
+    rows = sorted(queries, key=lambda q: -q["total"])[:WATERFALL_QUERIES]
+    W, row_h, left, right, top = 820, 22, 250, 60, 26
+    H = top + row_h * len(rows) + 28
+    max_t = max(q["total"] for q in rows) or 1.0
+    plot_w = W - left - right
+    x = lambda v: left + v / max_t * plot_w  # noqa: E731
+    svg = [f'<svg viewBox="0 0 {W} {H}" width="100%" role="img" aria-label="Phases of the slowest queries">']
+    for i in range(5):
+        t = max_t * i / 4
+        svg.append(f'<line x1="{x(t):.1f}" y1="{top - 6}" x2="{x(t):.1f}" y2="{H - 24}" class="grid-line"/>'
+                   f'<text x="{x(t):.1f}" y="{H - 8}" class="axis-label" text-anchor="middle">{_fmt_s(t)}</text>')
+    for r, q in enumerate(rows):
+        yy = top + r * row_h
+        tags = " · ".join(t for t, on in (("cache", q["cache"]), ("aggregate", q["aggs"]), ("failed", q["failed"])) if on)
+        svg.append(f'<text x="{left - 8}" y="{yy + 11}" class="axis-label" text-anchor="end" dominant-baseline="middle">'
+                   f'{html.escape(str(q["start"])[11:19])} {html.escape(q["id"][:8])}{" · " + tags if tags else ""}</text>')
+        acc = 0.0
+        for k in PART_LABEL:
+            v = q["parts"][k]
+            if v > 0:
+                svg.append(f'<rect x="{x(acc):.1f}" y="{yy + 3}" width="{max(x(acc + v) - x(acc) - 1, 0.8):.1f}" height="{row_h - 6}" '
+                           f'class="{PART_CLASS[k]}" rx="2"><title>{html.escape(q["id"])}: {PART_LABEL[k]} {_fmt_s(v)}</title></rect>')
+            acc += v
+        svg.append(f'<text x="{x(acc) + 6:.1f}" y="{yy + 11}" class="axis-label" dominant-baseline="middle">{_fmt_s(q["total"])}</text>')
+    svg.append("</svg>")
+    return "".join(svg)
+
+
+def _query_table(queries: list[dict]) -> str:
+    head = ("<tr><th>Query id</th><th>Start (UTC)</th><th>Total</th>" + "".join(f"<th>{PART_LABEL[k]}</th>" for k in PART_LABEL)
+            + f"<th>{OUTSIDE_LABEL}</th><th>Cache</th><th>Aggregate</th><th>Likely cause</th></tr>")
+    body = []
+    for q in sorted(queries, key=lambda q: -q["total"]):
+        cells = "".join(f"<td>{fmt_ms(q['parts'][k])}</td>" for k in PART_LABEL)
+        body.append(f"<tr><td>{html.escape(q['id'])}</td><td>{html.escape(str(q['start'])[11:23])}</td><td>{fmt_ms(q['total'])}</td>{cells}"
+                    f"<td>{fmt_ms(q['outside'])}</td><td>{'yes' if q['cache'] else 'no'}</td><td>{'yes' if q['aggs'] else 'no'}</td>"
+                    f"<td>{html.escape(cause_of(q['dominant'], q['cache'])[0])}</td></tr>")
+    return f'<table class="data-table">{head}{"".join(body)}</table>'
+
+
+def _parts_legend(with_outside: bool) -> str:
+    items = [(PART_CLASS[k], PART_LABEL[k]) for k in PART_LABEL] + ([("outside", OUTSIDE_LABEL)] if with_outside else [])
+    return '<div class="legend">' + "".join(
+        f'<span class="legend-item"><span class="legend-swatch {cls}"></span>{label}</span>' for cls, label in items) + "</div>"
+
+
+def bottleneck_sections(diagnostics: list[dict], samples: list[dict] | None) -> str:
+    """The verdict, the time split, the duration histogram and the waterfall, as HTML sections."""
+    client = {s["query_id"]: s["elapsed"] for s in samples or [] if s.get("query_id")}
+    queries = [q for q in (decompose(d, client.get(d.get("queryId"))) for d in diagnostics) if q]
+    if not queries:
+        return ""
+    summary = bottleneck_summary(queries)
+    bins = histogram_bins(queries)
+    return f"""
+<section><h2>Where the bottleneck is</h2>
+{_verdict_html(summary, len(queries), len(samples or []))}
+<div class="chart-card">{_share_bar(summary)}{_parts_legend(bool(summary["outside_n"]))}
+<details><summary>Table view</summary>{_share_table(summary, len(queries))}</details></div>
+<div class="subtitle" style="margin-top:8px">Queue wait is the gap between the end of Planning and the start of the first subquery
+(AtScale's <code>subqueriesFirstWaitDuration</code>). Execution is the rest of Outbound: the subquery on the warehouse, or the read from the AtScale cache.</div>
+</section>
+<section><h2>Query durations</h2>
+<div class="subtitle">How many queries took how long, as AtScale measured them. Each bar is split by the part that took the most time in each query.</div>
+<div class="chart-card">{_histogram_chart(bins)}{_parts_legend(False)}
+<details><summary>Table view</summary>{_histogram_table(bins)}</details></div>
+</section>
+<section><h2>The {min(WATERFALL_QUERIES, len(queries))} slowest queries, phase by phase</h2>
+<div class="subtitle">Each row is one query, its parts one after the other. A long violet block between Planning and Execution is queue wait.</div>
+<div class="chart-card">{_waterfall_chart(queries)}{_parts_legend(False)}
+<details><summary>Table view: every query</summary>{_query_table(queries)}</details></div>
+</section>"""
+
+
+def render_dashboard_html(rows: list[dict], meta: dict, diagnostics: list[dict], samples: list[dict] | None = None) -> str:
     total_queries = len(diagnostics)
     errors = sum(1 for d in diagnostics if d.get("status") == "failed")
     error_rate = (errors / total_queries) if total_queries else None
@@ -859,6 +1160,7 @@ See <code>summary-report.html</code> for the client-vs-AtScale latency gap.<br>
 Catalog / model: {html.escape(meta.get('model', 'n/a'))} &middot; Run window: {meta.get('start', 'n/a')} &rarr; {meta.get('end', 'n/a')}
 </div>
 <div class="tiles">{tiles_html}</div>
+{bottleneck_sections(diagnostics, samples)}
 <section>
 <h2>Duration per phase, by stage</h2>
 <div class="subtitle">Average duration (ms) for each of Inbound Query / Planning / Outbound / Result Processing, stacked to the average total per stage.</div>
@@ -1264,7 +1566,7 @@ def main() -> None:
     (RESULTS_DIR / "summary-report.md").write_text(md)
     (RESULTS_DIR / "summary-report.html").write_text(render_html(md, meta))
     (RESULTS_DIR / "summary.json").write_text(json.dumps({"meta": meta, "stages": rows}, indent=2, default=str))
-    (RESULTS_DIR / "atscale-dashboard.html").write_text(render_dashboard_html(rows, meta, diagnostics))
+    (RESULTS_DIR / "atscale-dashboard.html").write_text(render_dashboard_html(rows, meta, diagnostics, samples))
 
     exec_summary = build_executive_summary(
         samples, diagnostics, meta,
