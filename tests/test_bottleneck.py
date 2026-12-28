@@ -30,7 +30,7 @@ report = _load_report()
 
 
 def diag(qid: str, *, inbound=10.0, planning=10.0, outbound=100.0, wait=0.0, result=1.0,
-         cache=False, aggs=True, total=None, status="successful") -> dict:
+         cache=False, aggs=True, total=None, status="successful", dialect="DatabricksSQL-1.0") -> dict:
     return {
         "queryId": qid, "status": status, "startTime": "2026-12-18T13:53:51.048752Z",
         "duration": total if total is not None else inbound + planning + outbound + result,
@@ -38,14 +38,15 @@ def diag(qid: str, *, inbound=10.0, planning=10.0, outbound=100.0, wait=0.0, res
         "optimization": (["CACHE"] if cache else []) + (["AGGS"] if aggs else []),
         "events": [{"name": "Inbound Query", "duration": inbound}, {"name": "Planning", "duration": planning},
                    {"name": "Outbound", "duration": outbound}, {"name": "Result Processing", "duration": result}],
-        "subquery_count": 1,
+        "subquery_count": 1, "dialect": dialect,
     }
 
 
-def verdict_of(records: list[dict]) -> tuple[str, dict]:
-    queries = [report.decompose(d) for d in records]
+def verdict_of(records: list[dict], client: dict | None = None) -> tuple[str, list[str], dict]:
+    queries = [report.decompose(d, (client or {}).get(d["queryId"])) for d in records]
     summary = report.bottleneck_summary(queries)
-    return report.cause_of(summary["top"], summary["cache_side"])[0], summary
+    title, _text, checks = report.verdict(summary)
+    return title, checks, summary
 
 
 class DecomposeTest(unittest.TestCase):
@@ -72,25 +73,53 @@ class DecomposeTest(unittest.TestCase):
 
 class VerdictTest(unittest.TestCase):
     def test_wait_before_cache_hits_is_a_queue_inside_atscale(self):
-        cause, summary = verdict_of([diag(f"q{i}", outbound=1000.0, wait=990.0, cache=True) for i in range(3)])
-        self.assertEqual(cause, "Queue inside AtScale")
+        title, _, summary = verdict_of([diag(f"q{i}", outbound=1000.0, wait=990.0, cache=True) for i in range(3)])
+        self.assertEqual(title, "Queue inside AtScale")
+        self.assertEqual(summary["top_side"], "engine")
         self.assertGreaterEqual(summary["top_share"], report.MAIN_BOTTLENECK_SHARE)
 
-    def test_wait_before_warehouse_subqueries_is_a_warehouse_queue(self):
-        cause, _ = verdict_of([diag(f"q{i}", outbound=1000.0, wait=990.0, cache=False) for i in range(3)])
-        self.assertEqual(cause, "Queue before the warehouse")
+    def test_warehouse_queue_points_to_vertical_sizing_on_databricks(self):
+        title, checks, summary = verdict_of([diag(f"q{i}", outbound=1000.0, wait=900.0) for i in range(3)])
+        self.assertEqual(title, "Data warehouse: Databricks")
+        self.assertEqual(summary["top_side"], "warehouse")
+        self.assertIn("vertical scaling", checks[0])
+        self.assertIn("SQL warehouse", checks[0])
+        self.assertNotIn(report.EXEC_CHECK, checks)
+
+    def test_queue_and_execution_add_up_on_the_warehouse(self):
+        """The run that motivated this: queue 35 %, execution 38 %, planning 13 %, outside 10 % of the time."""
+        record = diag("q", inbound=4.0, planning=130.0, outbound=730.0, wait=350.0, result=6.0)
+        title, checks, summary = verdict_of([record], client={"q": record["duration"] + 100.0})
+        self.assertEqual(title, "Data warehouse: Databricks")
+        self.assertGreaterEqual(summary["top_share"], report.MAIN_BOTTLENECK_SHARE)
+        self.assertAlmostEqual(summary["top_share"], 730.0 / 970.0)
+        self.assertEqual(checks[0], report.EXEC_CHECK)  # execution is the larger warehouse part
+        self.assertTrue(any("vertical scaling" in c for c in checks))
 
     def test_long_execution_on_the_warehouse(self):
-        cause, _ = verdict_of([diag("q", outbound=5000.0, wait=10.0, cache=False, aggs=False)])
-        self.assertEqual(cause, "Warehouse execution")
+        title, checks, _ = verdict_of([diag("q", outbound=5000.0, wait=10.0, aggs=False)])
+        self.assertEqual(title, "Data warehouse: Databricks")
+        self.assertEqual(checks, [report.EXEC_CHECK])
+
+    def test_platform_from_the_dialect(self):
+        _, checks, _ = verdict_of([diag("q", outbound=1000.0, wait=900.0, dialect="Snowflake-1.0")])
+        self.assertIn("Snowflake warehouse", checks[0])
+        title, checks, _ = verdict_of([diag("q", outbound=1000.0, wait=900.0, dialect="Postgres")])
+        self.assertEqual(title, "Data warehouse: the data warehouse")
 
     def test_long_planning_points_at_the_engine(self):
-        cause, _ = verdict_of([diag("q", planning=3000.0, outbound=200.0)])
-        self.assertEqual(cause, "AtScale engine: planning")
+        title, _, _ = verdict_of([diag("q", planning=3000.0, outbound=200.0)])
+        self.assertEqual(title, "AtScale engine: planning")
+
+    def test_outside_atscale(self):
+        record = diag("q", outbound=100.0)
+        title, _, summary = verdict_of([record], client={"q": record["duration"] + 5000.0})
+        self.assertEqual(title, report.OUTSIDE_LABEL)
+        self.assertEqual(summary["top_side"], "outside")
 
     def test_no_main_bottleneck_below_half(self):
-        records = [diag("q", inbound=300.0, planning=300.0, outbound=400.0, wait=0.0, result=0.0)]
-        queries = [report.decompose(d) for d in records]
+        record = diag("q", inbound=200.0, planning=200.0, outbound=400.0, wait=0.0, result=0.0)
+        queries = [report.decompose(record, record["duration"] + 400.0)]
         summary = report.bottleneck_summary(queries)
         self.assertLess(summary["top_share"], report.MAIN_BOTTLENECK_SHARE)
         self.assertIn("no single bottleneck", report._verdict_html(summary, 1, 0))
