@@ -86,7 +86,7 @@ def pick_stages_csv(stage_id: str, plan_path: Path | None = None) -> Path:
     has a row for this stage, else the shipped defaults."""
     own = (REPO_ROOT / plan_path).parent / "stages.csv" if plan_path else None
     if own and own.is_file() and stage_id:
-        with own.open(newline="") as f:
+        with own.open(newline="", encoding="utf-8") as f:
             if any((row.get("stage") or "").strip() == stage_id for row in csv.DictReader(f)):
                 return own
     if stage_id.lower().startswith("smoketest"):
@@ -120,7 +120,7 @@ def run_step(name: str, cmd: list[str]) -> bool:
 
 def read_json(path: Path) -> dict:
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -185,7 +185,7 @@ def headline_numbers(results_dir: Path) -> dict:
         }
     diag = results_dir / "query-diagnostics.jsonl"
     if diag.exists():
-        with diag.open() as f:
+        with diag.open(encoding="utf-8") as f:
             out["diagnostic_records"] = sum(1 for line in f if line.strip())
     return out
 
@@ -365,7 +365,7 @@ def main() -> int:
             "executor": window.get("executor"),
             "files": sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file()),
         }
-        (dest / "run-info.json").write_text(json.dumps(info, indent=2))
+        (dest / "run-info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
 
     # 4. Zip (the archived copy incl. run-info.json, or results/ with --no-archive)
     zip_path = None
