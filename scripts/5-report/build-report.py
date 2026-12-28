@@ -850,6 +850,7 @@ MAIN_BOTTLENECK_SHARE = 0.5
 HISTOGRAM_EDGES_MS = [0, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 60000]
 WATERFALL_QUERIES = 15
 
+# Per-query causes (the table's "Likely cause" and the engine side of the verdict).
 CAUSES = {
     ("wait", True): (
         "Queue inside AtScale",
@@ -857,18 +858,8 @@ CAUSES = {
         "The warehouse was not involved, so the queue is in AtScale.",
         ["Check the concurrency limits of the AtScale connection to the warehouse (connection pool, concurrent queries).",
          "Check the CPU and memory of the AtScale engine during the run window."]),
-    ("wait", False): (
-        "Queue before the warehouse",
-        "Queries waited before their warehouse subquery started. Either the warehouse queued them, "
-        "or the AtScale connection pool to the warehouse was full.",
-        ["Compare with the warehouse's own queue time for the run window: Databricks query history "
-         "(waiting for compute, waiting at capacity), Snowflake QUERY_HISTORY (QUEUED_OVERLOAD_TIME), BigQuery job slot waits.",
-         "If the warehouse shows no queue time, check the AtScale connection pool and concurrency limits."]),
-    ("exec", False): (
-        "Warehouse execution",
-        "The warehouse took the time to run the subqueries.",
-        ["Check whether the slow queries used an aggregate (column \"Aggregate\" in the table). Without one they scan base tables.",
-         "Check the warehouse size and its scaling settings."]),
+    ("wait", False): ("Warehouse queue (capacity)", "", []),
+    ("exec", False): ("Warehouse execution", "", []),
     ("exec", True): (
         "Cache read",
         "Reading results from the AtScale cache took the time.",
@@ -888,6 +879,27 @@ CAUSES = {
         ["Check the result sizes (rows and cells) and the engine memory."]),
 }
 
+# Warehouse platforms, found from the dialect AtScale logs per query:
+# (dialect text, name, advice for a queue (capacity), where to confirm the queue).
+PLATFORMS = [
+    ("databricks", "Databricks",
+     "Increase the size of the Databricks SQL warehouse (vertical scaling). If the queue grows with the number of users, "
+     "also raise its maximum number of clusters (horizontal scaling).",
+     "Confirm it in the Databricks query history of the run window: waiting for compute and waiting at capacity."),
+    ("snowflake", "Snowflake",
+     "Increase the size of the Snowflake warehouse (vertical scaling). If the queue grows with the number of users, "
+     "use a multi-cluster warehouse with a higher maximum cluster count (horizontal scaling).",
+     "Confirm it in Snowflake QUERY_HISTORY for the run window: QUEUED_OVERLOAD_TIME and QUEUED_PROVISIONING_TIME."),
+    ("bigquery", "BigQuery",
+     "Give the queries more BigQuery slots (a larger reservation or a higher autoscaling maximum).",
+     "Confirm it in INFORMATION_SCHEMA.JOBS for the run window: the time between creation and start, and the slot usage."),
+]
+OTHER_PLATFORM = ("the data warehouse", "Increase the size or the concurrency limit of the data warehouse.",
+                  "Confirm it in the query history of the data warehouse for the run window.")
+EXEC_CHECK = ("Check whether the slow queries used an aggregate (column \"Aggregate\" in the table). "
+              "Without one they scan base tables.")
+SIDE_NAMES = {"warehouse": "Data warehouse", "engine": "AtScale engine", "outside": OUTSIDE_LABEL}
+
 
 def decompose(d: dict, client_ms: float | None = None) -> dict | None:
     """One diagnostics record split into the PARTS, in ms. None without phase events."""
@@ -903,6 +915,7 @@ def decompose(d: dict, client_ms: float | None = None) -> dict | None:
     return {"id": d.get("queryId") or "?", "start": d.get("startTime") or "", "total": total, "parts": parts,
             "dominant": dominant, "cache": cache_hit(d), "aggs": "AGGS" in (d.get("optimization") or []),
             "failed": d.get("status") == "failed", "subqueries": d.get("subquery_count"),
+            "dialect": (d.get("dialect") or "").lower(),
             "outside": max(client_ms - total, 0.0) if client_ms is not None else None}
 
 
@@ -910,41 +923,78 @@ def cause_of(part: str, cache: bool) -> tuple[str, str, list[str]]:
     return CAUSES.get((part, cache)) or CAUSES.get((part, None)) or CAUSES[(part, False)]
 
 
+def platform_of(queries: list[dict]) -> tuple[str, str, str]:
+    """(name, capacity advice, where to confirm) of the warehouse most warehouse subqueries went to."""
+    counts: dict[str, int] = {}
+    for q in queries:
+        if not q["cache"] and q.get("dialect"):
+            counts[q["dialect"]] = counts.get(q["dialect"], 0) + 1
+    dialect = max(counts, key=counts.get) if counts else ""
+    for key, name, advice, confirm in PLATFORMS:
+        if key in dialect:
+            return name, advice, confirm
+    return OTHER_PLATFORM
+
+
 def bottleneck_summary(queries: list[dict]) -> dict:
-    """Time per part summed over the queries, the shares, and the main cause."""
+    """Time per part and per side (warehouse, AtScale engine, outside AtScale), summed over the queries.
+    Queue wait and execution belong to the warehouse for warehouse subqueries, to the engine for cache-served ones."""
     totals = {k: sum(q["parts"][k] for q in queries) for k in PART_LABEL}
-    wait_cache = sum(q["parts"]["wait"] for q in queries if q["cache"])
+    wh_wait = sum(q["parts"]["wait"] for q in queries if not q["cache"])
+    wh_exec = sum(q["parts"]["exec"] for q in queries if not q["cache"])
+    engine_parts = {"inbound": totals["inbound"], "planning": totals["planning"], "result": totals["result"],
+                    "wait": totals["wait"] - wh_wait, "exec": totals["exec"] - wh_exec}
     outside = [q["outside"] for q in queries if q["outside"] is not None]
-    all_time = sum(totals.values()) + sum(outside)
-    shares = {k: (v / all_time if all_time else 0.0) for k, v in totals.items()}
-    top = max(totals, key=totals.get)
-    cache_side = top in ("wait", "exec") and totals[top] and (
-        (wait_cache if top == "wait" else sum(q["parts"]["exec"] for q in queries if q["cache"])) / totals[top] >= 0.5)
-    return {"totals": totals, "shares": shares, "outside_total": sum(outside), "outside_n": len(outside),
-            "all_time": all_time, "top": top, "top_share": shares[top], "cache_side": bool(cache_side),
-            "wait_cache_share": (wait_cache / totals["wait"]) if totals["wait"] else 0.0}
+    sides = {"warehouse": wh_wait + wh_exec, "engine": sum(engine_parts.values()), "outside": sum(outside)}
+    all_time = sum(sides.values())
+    top = max(sides, key=sides.get)
+    return {"totals": totals, "shares": {k: (v / all_time if all_time else 0.0) for k, v in totals.items()},
+            "sides": sides, "side_shares": {k: (v / all_time if all_time else 0.0) for k, v in sides.items()},
+            "top_side": top, "top_share": sides[top] / all_time if all_time else 0.0,
+            "wh_wait": wh_wait, "wh_exec": wh_exec, "engine_parts": engine_parts,
+            "engine_top": max(engine_parts, key=engine_parts.get),
+            "outside_total": sum(outside), "outside_n": len(outside), "all_time": all_time,
+            "platform": platform_of(queries)}
 
 
 def _fmt_s(ms: float) -> str:
     return f"{ms / 1000:,.1f} s" if ms >= 1000 else f"{ms:,.0f} ms"
 
 
+def verdict(summary: dict) -> tuple[str, str, list[str]]:
+    """(title, explanation, next checks) for the side with the most time."""
+    pct = lambda v: f"{v / summary['all_time']:.0%}" if summary["all_time"] else "n/a"  # noqa: E731
+    side = summary["top_side"]
+    if side == "warehouse":
+        name, capacity, confirm = summary["platform"]
+        wait, run = summary["wh_wait"], summary["wh_exec"]
+        text = (f"The subqueries spent {pct(wait + run)} of all time on {name}: {pct(wait)} waiting in its queue "
+                f"before they started, and {pct(run)} running.")
+        if wait >= run:
+            text += f" The queue wait is the larger part: {name} did not have the capacity to start the subqueries at once."
+        # Advice for each part with at least a quarter of the warehouse time, the larger part first.
+        advice = sorted([(wait, [capacity, confirm]), (run, [EXEC_CHECK])], key=lambda a: -a[0])
+        checks = [c for v, cs in advice if v >= 0.25 * (wait + run) for c in cs]
+        return f"Data warehouse: {name}", text, checks
+    if side == "outside":
+        return (OUTSIDE_LABEL, "The time between the client and AtScale took the most: network, TLS, ingress and the response transfer.",
+                ["Run the load test from a machine close to AtScale (same region and network).",
+                 "Check the ingress or load balancer in front of AtScale, and the result sizes."])
+    part = summary["engine_top"]
+    return cause_of(part, part in ("wait", "exec"))
+
+
 def _verdict_html(summary: dict, n: int, n_samples: int) -> str:
-    title, text, checks = cause_of(summary["top"], summary["cache_side"])
+    title, text, checks = verdict(summary)
     strength = "Main bottleneck" if summary["top_share"] >= MAIN_BOTTLENECK_SHARE else "Largest share, no single bottleneck"
-    extra = ""
-    if summary["top"] == "wait":
-        extra = (f' {summary["wait_cache_share"]:.0%} of the queue wait was before subqueries served from the AtScale cache.')
-    outside = ""
-    if summary["outside_n"]:
-        outside = (f'<p class="verdict-note">{OUTSIDE_LABEL} (client time minus AtScale time: network, TLS, ingress, '
-                   f'response transfer): {_fmt_s(summary["outside_total"])} in total, '
-                   f'{summary["outside_total"] / summary["all_time"]:.0%} of all time.</p>' if summary["all_time"] else "")
+    others = [f'{SIDE_NAMES[k]} {v:.0%}' for k, v in summary["side_shares"].items() if k != summary["top_side"] and v > 0]
     items = "".join(f"<li>{html.escape(c)}</li>" for c in checks)
-    return (f'<div class="verdict"><div class="verdict-kicker">{strength}: {summary["top_share"]:.0%} of the time</div>'
+    return (f'<div class="verdict"><div class="verdict-kicker">{strength}: {SIDE_NAMES[summary["top_side"]]}, '
+            f'{summary["top_share"]:.0%} of the time</div>'
             f'<div class="verdict-title">{html.escape(title)}</div>'
-            f'<p>{html.escape(text)}{html.escape(extra)}</p>{outside}'
-            f'<div class="verdict-checks">Next checks</div><ul>{items}</ul>'
+            f'<p>{html.escape(text)}</p>'
+            + (f'<p class="verdict-note">Rest of the time: {html.escape(", ".join(others))}.</p>' if others else "")
+            + f'<div class="verdict-checks">Next checks</div><ul>{items}</ul>'
             f'<p class="verdict-note">Based on {n:,} queries with AtScale diagnostics'
             f'{f" out of {n_samples:,} client samples" if n_samples else ""}. '
             f'This is a pointer, not a proof: confirm it with the engine and warehouse metrics of the run window.</p></div>')
@@ -1103,7 +1153,7 @@ def bottleneck_sections(diagnostics: list[dict], samples: list[dict] | None) -> 
 <div class="chart-card">{_share_bar(summary)}{_parts_legend(bool(summary["outside_n"]))}
 <details><summary>Table view</summary>{_share_table(summary, len(queries))}</details></div>
 <div class="subtitle" style="margin-top:8px">Queue wait is the gap between the end of Planning and the start of the first subquery
-(AtScale's <code>subqueriesFirstWaitDuration</code>). Execution is the rest of Outbound: the subquery on the warehouse, or the read from the AtScale cache.</div>
+(AtScale's <code>subqueriesFirstWaitDuration</code>). Execution is the rest of Outbound: the subquery on the warehouse, or the read from the AtScale cache. The verdict counts both for the data warehouse when the subquery went to the warehouse, and for the AtScale engine when AtScale served it from its cache.</div>
 </section>
 <section><h2>Query durations</h2>
 <div class="subtitle">How many queries took how long, as AtScale measured them. Each bar is split by the part that took the most time in each query.</div>
