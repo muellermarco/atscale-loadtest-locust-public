@@ -555,7 +555,7 @@ Open `executive-summary.html` in the archive folder of the run first.
 |---|---|
 | `executive-summary.html`, `.json` | One page: PASS or FAIL against the SLA, percentile curve, pacing, requests in flight |
 | `summary-report.md`, `.html` | Per stage: users, throughput, P50, P95, P99, errors, AtScale phase breakdown, cache hit rate |
-| `atscale-dashboard.html` | AtScale timings per query and phase |
+| `atscale-dashboard.html` | AtScale timings per query and phase: where the bottleneck is (queue inside AtScale, warehouse queue, warehouse execution or engine), a histogram of query durations, and the phases of the slowest queries. Works with one run |
 | `locust-report.html` | The Locust HTML report: requests, failures and response times per query, and charts over time |
 | `summary.json` | Per-stage rows for your own analysis |
 | `run-info.json` | Plan, run window, catalog, model, mode, Locust version and main numbers |
