@@ -76,14 +76,14 @@ def percentile(values: list[float], pct: float) -> float:
 
 
 def load_stages(stages_csv: Path = STAGES_CSV) -> list[dict]:
-    with stages_csv.open() as f:
+    with stages_csv.open(encoding="utf-8") as f:
         return sorted(csv.DictReader(f), key=lambda s: int(s["order"]))
 
 
 def load_jtl_samples() -> list[dict]:
     if not JTL_PATH.exists():
         raise SystemExit(f"{JTL_PATH} not found -- run scripts/4-run/run-test.py first.")
-    with JTL_PATH.open() as f:
+    with JTL_PATH.open(encoding="utf-8") as f:
         reader = csv.DictReader(f)
         samples = []
         for row in reader:
@@ -182,7 +182,7 @@ def load_diagnostics() -> list[dict]:
     if not DIAG_PATH.exists():
         return []
     records = []
-    with DIAG_PATH.open() as f:
+    with DIAG_PATH.open(encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -1480,7 +1480,7 @@ def query_set_meta(window: dict) -> dict:
         return {}
     info_path = EXTRACTED_ROOT / plan.parent.name / "set.json"
     try:
-        export_window = json.loads(info_path.read_text()).get("window") or {}
+        export_window = json.loads(info_path.read_text(encoding="utf-8")).get("window") or {}
     except (OSError, ValueError):
         export_window = {}
     return {"query_set": plan.parent.name, "export_window": export_window}
@@ -1529,7 +1529,7 @@ def main() -> None:
     stages = load_stages(args.stages_csv)
     samples = load_jtl_samples()
     diagnostics = load_diagnostics()
-    window = json.loads(RUN_WINDOW_PATH.read_text()) if RUN_WINDOW_PATH.exists() else {}
+    window = json.loads(RUN_WINDOW_PATH.read_text(encoding="utf-8")) if RUN_WINDOW_PATH.exists() else {}
 
     # One run is one stage: rows for the other stages of the file would only show as FAIL with no data.
     # A plan of one stage: rows for the file's other stages (other plans) would
@@ -1563,10 +1563,10 @@ def main() -> None:
         meta["targets"] = target_rows
 
     md = render_markdown(rows, meta, join_mode)
-    (RESULTS_DIR / "summary-report.md").write_text(md)
-    (RESULTS_DIR / "summary-report.html").write_text(render_html(md, meta))
-    (RESULTS_DIR / "summary.json").write_text(json.dumps({"meta": meta, "stages": rows}, indent=2, default=str))
-    (RESULTS_DIR / "atscale-dashboard.html").write_text(render_dashboard_html(rows, meta, diagnostics, samples))
+    (RESULTS_DIR / "summary-report.md").write_text(md, encoding="utf-8")
+    (RESULTS_DIR / "summary-report.html").write_text(render_html(md, meta), encoding="utf-8")
+    (RESULTS_DIR / "summary.json").write_text(json.dumps({"meta": meta, "stages": rows}, indent=2, default=str), encoding="utf-8")
+    (RESULTS_DIR / "atscale-dashboard.html").write_text(render_dashboard_html(rows, meta, diagnostics, samples), encoding="utf-8")
 
     exec_summary = build_executive_summary(
         samples, diagnostics, meta,
@@ -1576,8 +1576,8 @@ def main() -> None:
         sla_min_qps=args.sla_min_qps,
         sla_min_coverage=args.sla_min_coverage,
     )
-    (RESULTS_DIR / "executive-summary.html").write_text(render_executive_summary_html(exec_summary, meta))
-    (RESULTS_DIR / "executive-summary.json").write_text(json.dumps({"meta": meta, "summary": {k: v for k, v in exec_summary.items() if k != "elapsed_all"}}, indent=2, default=str))
+    (RESULTS_DIR / "executive-summary.html").write_text(render_executive_summary_html(exec_summary, meta), encoding="utf-8")
+    (RESULTS_DIR / "executive-summary.json").write_text(json.dumps({"meta": meta, "summary": {k: v for k, v in exec_summary.items() if k != "elapsed_all"}}, indent=2, default=str), encoding="utf-8")
 
     print(f"Wrote {RESULTS_DIR / 'summary-report.md'}")
     print(f"Wrote {RESULTS_DIR / 'summary-report.html'}")

@@ -13,7 +13,7 @@ def load_env(env_path: Path | None = None) -> None:
     path = env_path or (REPO_ROOT / "config" / ".env")
     if not path.exists():
         return
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():  # -sig: a BOM from Windows Notepad
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

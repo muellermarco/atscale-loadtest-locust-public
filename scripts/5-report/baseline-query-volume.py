@@ -32,7 +32,7 @@ def set_targets(set_name: str | None) -> list[dict]:
         return []
     info_path = _paths.query_set(name).extracted / "set.json"
     try:
-        targets = json.loads(info_path.read_text()).get("targets") or []
+        targets = json.loads(info_path.read_text(encoding="utf-8")).get("targets") or []
     except (OSError, ValueError):
         return []
     return targets if len(targets) > 1 else []
@@ -116,7 +116,7 @@ def baseline(days: int, insecure: bool, set_name: str | None = None) -> None:
     if per_target is not None:
         report["targets"] = per_target
     report["queries"] = all_results
-    out_path.write_text(json.dumps(report, indent=2))
+    out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"{len(all_results)} query record(s) written to {out_path}")
     for t in per_target or []:
         print(f"  {t['catalog']}/{t['model']}: {t['query_count']}")

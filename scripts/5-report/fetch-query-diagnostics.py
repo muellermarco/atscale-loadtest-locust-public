@@ -112,7 +112,7 @@ def stage_windows(run_start: datetime, stages_csv: Path = STAGES_CSV) -> list[di
     if not stages_csv.exists():
         print(f"{stages_csv} not found -- skipping stage bucketing (pass --stages-csv to enable it).", file=sys.stderr)
         return []
-    with stages_csv.open() as f:
+    with stages_csv.open(encoding="utf-8") as f:
         stages = sorted(csv.DictReader(f), key=lambda s: int(s["order"]))
     windows = []
     cursor = run_start
@@ -135,7 +135,7 @@ def bucket_stage(ts: datetime, windows: list[dict]) -> str | None:
 def known_query_ids_from_samples(samples_path: Path) -> set[str]:
     if not samples_path.exists():
         return set()
-    with samples_path.open() as f:
+    with samples_path.open(encoding="utf-8") as f:
         reader = csv.DictReader(f)
         if "atscale_query_id" not in (reader.fieldnames or []):
             return set()
@@ -151,7 +151,7 @@ def targets_in_samples(samples_path: Path) -> set[tuple[str, str]]:
     """The (catalog, model) pairs the run's sampler labels name."""
     if not samples_path.exists():
         return set()
-    with samples_path.open(newline="") as f:
+    with samples_path.open(newline="", encoding="utf-8") as f:
         return {(m.group(1), m.group(2)) for row in csv.DictReader(f)
                 if (m := LABEL_TARGET.search(row.get("label") or ""))}
 
@@ -229,7 +229,7 @@ def main() -> None:
     if not RUN_WINDOW_JSON.exists():
         print(f"{RUN_WINDOW_JSON} not found -- run scripts/4-run/mac/run-test.sh first.", file=sys.stderr)
         sys.exit(1)
-    window = json.loads(RUN_WINDOW_JSON.read_text())
+    window = json.loads(RUN_WINDOW_JSON.read_text(encoding="utf-8"))
 
     known_ids = known_query_ids_from_samples(args.samples)
     max_inbound = args.max_inbound_queries or (max(2000, len(known_ids) * 2) if known_ids else 2000)
@@ -273,7 +273,7 @@ def main() -> None:
 
     windows = stage_windows(_parse_ts(window["start"]), args.stages_csv)
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    with OUT_PATH.open("w") as f:
+    with OUT_PATH.open("w", encoding="utf-8") as f:
         for rec in raw:
             row = transform(rec)
             start_time = rec.get("receivedTime")

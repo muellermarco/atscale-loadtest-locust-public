@@ -78,7 +78,7 @@ def _write_envelope(body: str, *, out_dir: Path, model: str, source_client: str,
     qid = (name_hint or uuid.uuid4().hex)[:8]
     xml_path = out_dir / f"{stamp}_{qid}{suffix}"
     meta_path = out_dir / f"{stamp}_{qid}.meta.json"
-    xml_path.write_text(body)
+    xml_path.write_text(body, encoding="utf-8")
     meta = {
         "weight": weight,
         "source_client": source_client,
@@ -86,7 +86,7 @@ def _write_envelope(body: str, *, out_dir: Path, model: str, source_client: str,
         "captured_at": stamp,
     }
     meta.update(extra_meta)
-    meta_path.write_text(json.dumps(meta, indent=2) + "\n")
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     return xml_path
 
 
@@ -307,11 +307,11 @@ def _import_records(records: list[dict], *, out_dir: Path, source_client: str, s
 
 def read_records(path: Path, fmt: str) -> list[dict]:
     if fmt == "json":
-        records = json.loads(path.read_text())
+        records = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(records, list):
             raise SystemExit(f"{path}: expected a JSON list of query records")
         return records
-    with path.open(newline="") as f:
+    with path.open(newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
