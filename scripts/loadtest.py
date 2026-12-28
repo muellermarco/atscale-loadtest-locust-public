@@ -15,6 +15,8 @@ Purpose
         loadtest smoke             run the 1-user stage
         loadtest run [<stage>]     run one stage (no stage: list them)
         loadtest report [<run>]    rebuild the report of an archived run
+        loadtest suite value       run the stages of the value report, then build it
+        loadtest value [<run>...]  build the value report from the archived runs
         loadtest share             zip the runs for AtScale, without query text or secrets
         loadtest status            where you are and what comes next
 
@@ -44,6 +46,7 @@ import lt_init  # noqa: E402
 import lt_run  # noqa: E402
 import lt_sets  # noqa: E402
 import lt_share  # noqa: E402
+import lt_value  # noqa: E402
 import lt_venv  # noqa: E402
 from lt_common import UserError, current_set, say  # noqa: E402
 
@@ -113,7 +116,7 @@ def cmd_run(a) -> int:
         return 0
     return lt_run.run_stage(qs, a.stage, skip_check=a.skip_check, assume_yes=a.yes, strict=a.strict,
                             insecure=a.insecure, mode=a.mode, timeout=a.timeout, ui=a.ui,
-                            processes=a.processes, duration=a.duration, vars=a.var)
+                            processes=a.processes, duration=a.duration, vars=a.var, label=a.label)
 
 
 def cmd_smoke(a) -> int:
@@ -123,6 +126,16 @@ def cmd_smoke(a) -> int:
 
 def cmd_report(a) -> int:
     lt_run.report(a.run)
+    return 0
+
+
+def cmd_suite(a) -> int:
+    return lt_value.suite(current_set(a.set), with_cache=a.with_cache, skip_check=a.skip_check,
+                          assume_yes=a.yes, insecure=a.insecure, timeout=a.timeout)
+
+
+def cmd_value(a) -> int:
+    lt_value.build(current_set(a.set), a.runs)
     return 0
 
 
@@ -154,6 +167,7 @@ def _run_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--duration", metavar="TIME", help="soak test: repeat the queries until TIME ends, e.g. 30m or 2h")
     p.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
                    help="override a plan variable for this run, e.g. --var CatalogName_2=my_catalog_dev")
+    p.add_argument("--label", default=None, help="suffix of the archive folder (default: the mode); warmup-... marks a warm-up run")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -199,6 +213,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", parents=[common], help="rebuild the report of an archived run")
     p.add_argument("run", nargs="?", help="run folder (default: the latest run)")
     p.set_defaults(func=cmd_report)
+    p = sub.add_parser("suite", parents=[common], help="run the stages of the value report, then build it")
+    p.add_argument("name", choices=["value"], help="value: warm-up, noaggs 1u/10u, nocache 1u/10u/50u")
+    p.add_argument("--with-cache", action="store_true", help="also run 50 users with the result cache on")
+    p.add_argument("--timeout", type=int, default=None, metavar="SEC", help="seconds before a query fails with a timeout (default 300)")
+    p.add_argument("--skip-check", action="store_true", help="do not run the preflight check first")
+    p.add_argument("--yes", action="store_true", help="no confirmation question")
+    p.set_defaults(func=cmd_suite)
+    p = sub.add_parser("value", parents=[common], help="build the value report from the archived runs")
+    p.add_argument("runs", nargs="*", help="run folders that win over the automatic pick (latest per mode and users)")
+    p.set_defaults(func=cmd_value)
     p = sub.add_parser("share", parents=[common], help="zip the runs to send to AtScale")
     p.add_argument("--all", action="store_true", help="all query sets")
     p.add_argument("--anonymize", action="store_true", help="replace catalog and model names")

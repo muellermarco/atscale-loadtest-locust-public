@@ -1,0 +1,1 @@
+{"query_set": "synthetic_set", "label": "cache", "stage_id": "loadtest-50u", "run_window": {"start": "2026-12-18T14:00:00Z", "end": "2026-12-18T14:20:00Z"}, "catalog": "Sales", "model": "Internet Sales"}

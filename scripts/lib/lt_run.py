@@ -119,6 +119,8 @@ def _run_command(plan: Path, opts: dict) -> list[str]:
         cmd += ["--duration", opts["duration"]]
     for item in opts.get("vars") or []:
         cmd += ["--var", item]
+    if opts.get("label"):
+        cmd += ["--label", opts["label"]]
     if opts.get("insecure"):
         cmd.append("--insecure")
     return cmd
@@ -136,7 +138,7 @@ def _confirm_big(qs: _paths.QuerySet, row: dict, assume_yes: bool) -> None:
 
 def run_stage(qs: _paths.QuerySet, name: str, *, skip_check: bool, assume_yes: bool, strict: bool,
               insecure: bool, **opts) -> int:
-    """Run one stage. opts: mode, timeout, ui, processes, duration, vars (see _run_command)."""
+    """Run one stage. opts: mode, timeout, ui, processes, duration, vars, label (see _run_command)."""
     row = find_stage(qs, name)
     goal_check = lt_check.check_goals()
     if goal_check.status == "FAIL":  # also with --skip-check: a bad goal would only show after the load

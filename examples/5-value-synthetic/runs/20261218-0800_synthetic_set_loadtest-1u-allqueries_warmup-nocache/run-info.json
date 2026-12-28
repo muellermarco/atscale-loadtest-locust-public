@@ -1,0 +1,1 @@
+{"query_set": "synthetic_set", "label": "warmup-nocache", "stage_id": "loadtest-1u", "run_window": {"start": "2026-12-18T08:00:00Z", "end": "2026-12-18T08:20:00Z"}, "catalog": "Sales", "model": "Internet Sales"}
