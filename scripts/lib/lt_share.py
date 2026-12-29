@@ -6,7 +6,8 @@ Purpose
       included  reports (HTML, Markdown, JSON), run-info.json, run-window.json
                 (XMLA URL reduced to the host), results.csv,
                 query-diagnostics.jsonl without text fields, and the set's
-                set.json (export window and targets)
+                set.json (export window and targets; the --user names
+                are replaced by their number)
       excluded  plans, envelopes, exports, review.csv, config/.env, and the
                 Locust HTML report (its numbers are in results.csv and the reports)
     --anonymize replaces catalog and model names with "target 1", "target 2"...
@@ -54,6 +55,15 @@ def _diagnostics(path: Path) -> bytes:
         if line.strip():
             lines.append(json.dumps(_strip_text(json.loads(line))))
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _set_info(path: Path) -> bytes:
+    """set.json without the user names of an export with --user."""
+    info = json.loads(path.read_text(encoding="utf-8"))
+    users = info.pop("users", None)
+    if users:
+        info["user_filter_count"] = len(users)
+    return json.dumps(info, indent=2).encode("utf-8")
 
 
 def _run_window(path: Path) -> bytes:
@@ -119,7 +129,7 @@ def share(qs_list: list[_paths.QuerySet], anonymize: bool, label: str) -> Path:
     for qs in qs_list:
         runs = lt_sets.runs_of(qs.name)
         if (qs.extracted / "set.json").is_file():
-            entries.append((f"{qs.name}/set.json", (qs.extracted / "set.json").read_bytes()))
+            entries.append((f"{qs.name}/set.json", _set_info(qs.extracted / "set.json")))
         for run_dir in runs:
             entries += _run_entries(run_dir, f"{qs.name}/{run_dir.name}")
         say(f"Set {qs.name}: {len(runs)} run(s)")

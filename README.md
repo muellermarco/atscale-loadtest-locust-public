@@ -79,7 +79,7 @@ On Windows, type `loadtest.bat`. On macOS and Linux, type `./loadtest.sh`. The s
 | `loadtest init` | Asks for the host, the API token, the XMLA URL and the optional SQL and query text credentials. Lists the catalogs and models that the token can see; you pick them by number. Writes `config/.env` after a masked preview |
 | `loadtest setup` | Creates `.venv/` and installs the pinned packages of `requirements.txt` (Locust 2.48.0). Installs from `vendor/wheels/` without internet when that folder has wheel files. `check`, `smoke` and `run` do this by themselves when `.venv/` is missing; `--force` installs again |
 | `loadtest check` | Checks Python, Locust in `.venv/`, `config/.env`, the API token, the query text access, the catalog and model names, and sends one probe query per model on XMLA and SQL, with a 60 s timeout. `smoke` and `run` call it first; `--skip-check` turns that off |
-| `loadtest export` | Exports the query log into a new query set (name: date and time, or `--name`) and writes `review.csv`. Options: `--days`, `--start`, `--end`, `--models`; more options of `export-queries.py` after `--` |
+| `loadtest export` | Exports the query log into a new query set (name: date and time, or `--name`) and writes `review.csv`. Options: `--days`, `--start`, `--end`, `--models`, `--user`; more options of `export-queries.py` after `--` |
 | `loadtest sets` | Lists the query sets with export date, query window, queries, targets, prepared stages and runs |
 | `loadtest use <set>` | Makes a set the current one (`QUERY_SET` in `config/.env`). Every command also takes `--set <set>` for one call |
 | `loadtest merge <set> <set> ...` | Combines sets into a new one: the same statement is counted once, with the executions added up. The review decisions carry over |
@@ -348,6 +348,7 @@ Useful options:
 | `--replace` | Overwrite a set that already has an export |
 | `--start`, `--end` | Fixed window, ISO time in UTC |
 | `--language SQL` | Only some languages: `MDX`, `DAX`, `SQL` or a list such as `MDX,DAX`. Default `ALL` |
+| `--user <list>` | Only queries that these users ran: user names or ids from the query log, for example `anna,ben`. Upper and lower case do not matter |
 | `--top N` | Keep the N most frequent statements |
 | `--min-count 2` | Drop statements that ran only once |
 | `--format csv` | Write CSV instead of JSON |
@@ -355,6 +356,8 @@ Useful options:
 | `--insecure` | Accept a self-signed certificate |
 
 The script leaves out the last 15 minutes by default (`--exclude-last-minutes`), because your own discovery and test queries are logged as user queries too. It never exports the `queryText` of a subquery: that is the outbound SQL that AtScale sent to the warehouse.
+
+With `--user`, `weight` counts only the executions of those users. `GET /v1/query` reports the user of each query. If a source does not report users, the script skips that source and does not export the queries of everyone. `set.json` records the user names; `loadtest share` replaces them with their number. The load test still sends every query as the user in the XMLA or SQL connection, so the row-level security of that user applies.
 
 If the script finds no statement text, it exits with code 2 and writes the raw records to `results/export-raw.json`. In that case, capture the statements at the client instead: Power BI Desktop Performance Analyzer ("Copy query") for DAX, SQL Server Profiler or an Excel OLAP add-in for MDX. Write them in the [query file format](#query-file-format) with `weight` 1. Your AtScale contact can also help to rebuild statements from the query log.
 

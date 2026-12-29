@@ -11,6 +11,8 @@ Purpose
     and SQL (clients on the AtScale PostgreSQL wire protocol endpoint).
     The outbound SQL AtScale sends to the warehouse is never exported.
     --language picks the languages: ALL (default) or a list, e.g. MDX,DAX.
+    --user keeps only the queries that the named users ran, so `weight`
+    counts their executions only. The replay still runs as the connection user.
 
 Inputs (config/.env)
     ATSCALE_API_BASE     Container API base, e.g. https://<host>/api
@@ -78,6 +80,7 @@ Run
     python3 scripts/1-setup/export-queries.py --days 7 --set Internet_Sales_20261209
     python3 scripts/1-setup/export-queries.py --start 2026-09-16T19:00:00Z --end 2026-09-17T19:00:00Z --format csv
     python3 scripts/1-setup/export-queries.py --days 7 --language SQL
+    python3 scripts/1-setup/export-queries.py --days 7 --user anna,ben
     python3 scripts/1-setup/export-queries.py --days 7 --model "internet_sales_catalog_main/internet_sales,TPC-DS Benchmark Model"
 
 Exit codes: 0 written, 2 no inbound text found, 1 configuration or API error.
@@ -107,6 +110,7 @@ import _paths  # noqa: E402
 
 REPO_ROOT = _env.REPO_ROOT
 TEXT_KEYS = ("inboundQueryText", "inboundQuery", "inbound_query", "queryText", "query_text", "statement", "queryString")
+USER_KEYS = ("user", "userId")
 LANG_KEYS = ("inboundQueryLanguage", "queryLanguage", "query_language", "language", "inboundDialect")
 SKIP_NESTED = re.compile(r"subquer|outbound|aggregate", re.I)
 LANGUAGES = ("MDX", "DAX", "SQL")
@@ -154,6 +158,27 @@ def _records(payload) -> list[dict]:
 
 # ---------------------------------------------------------------- sources
 
+def filter_users(recs: list[dict], a) -> list[dict]:
+    """The records that one of the --user entries ran (all, without --user).
+    An entry equals the record's user name or user id, case ignored. The
+    filter runs here because /v1/query ignores user names. Raises ApiError
+    when the source reports no users: exporting everyone would be wrong."""
+    users = getattr(a, "users", ())
+    if not users or not recs:
+        return recs
+    if not any(_fold(r.get(k)) for r in recs for k in USER_KEYS):
+        raise ApiError("--user cannot be applied: this source does not report who ran a query")
+    wanted = {_fold(u) for u in users}
+    kept = [r for r in recs if wanted & {_fold(r.get(k)) for k in USER_KEYS}]
+    print(f"--user: kept {len(kept)} of {len(recs)} records", file=sys.stderr)
+    found = {_fold(r.get(k)) for r in kept for k in USER_KEYS}
+    missing = [u for u in users if _fold(u) not in found]
+    if missing:
+        print(f"WARNING: no queries in the window for --user {', '.join(missing)}. Use the user name or id "
+              "that the AtScale query log shows.", file=sys.stderr)
+    return kept
+
+
 def fetch_v1_query(api: str, headers: dict, ctx, a) -> list[dict]:
     params = {"startDate": a.start, "endDate": a.end, "status": "successful",
               "queryType": "User", "showCanaries": "false", "size": a.page_size}
@@ -168,9 +193,9 @@ def fetch_v1_query(api: str, headers: dict, ctx, a) -> list[dict]:
         recs = _records(payload)
         out.extend(recs)
         if not recs or not payload.get("hasNextPage"):
-            return out
+            return filter_users(out, a)
     print(f"WARNING: stopped after --max-pages {a.max_pages}; the window has more records.", file=sys.stderr)
-    return out
+    return filter_users(out, a)
 
 
 def exchange_token(api: str, ctx, a) -> str:
@@ -242,14 +267,14 @@ def fetch_v1_monitoring(api: str, headers: dict, ctx, a) -> list[dict]:
     recs = _records(get_json(f"{api}/v1/query/monitoring?{urllib.parse.urlencode(params)}", headers, ctx, a.timeout))
     if len(recs) >= a.max_inbound:
         print(f"WARNING: {len(recs)} records = --max-inbound cap; raise it or shorten the window.", file=sys.stderr)
-    return [r for r in recs if r.get("succeeded", True)]
+    return filter_users([r for r in recs if r.get("succeeded", True)], a)
 
 
 def fetch_legacy(headers: dict, ctx, a) -> list[dict]:
     params = {"queryStartTimeFrom": a.start, "maxInboundQueries": a.max_inbound,
               "includeQueryText": "True", "queryBody": "True"}
     url = f"{a.legacy_url.rstrip('/')}/monitoring/queries/orgId/{a.org}?{urllib.parse.urlencode(params)}"
-    return _records(get_json(url, headers, ctx, a.timeout))
+    return filter_users(_records(get_json(url, headers, ctx, a.timeout)), a)
 
 
 # ---------------------------------------------------------------- parsing
@@ -591,6 +616,14 @@ def _parse_languages(value: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(parts))
 
 
+def _parse_users(value: str) -> tuple[str, ...]:
+    """'anna, ben' -> ('anna', 'ben'). An empty list is an error, not "everyone"."""
+    users = tuple(dict.fromkeys(v.strip() for v in value.split(",") if v.strip()))
+    if not users:
+        raise argparse.ArgumentTypeError("expected a user name or id, or a comma list of them")
+    return users
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--days", type=float, default=7, help="window length back from now (default 7); ignored with --start")
@@ -604,6 +637,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--model-id", help="model GUID filter (default ATSCALE_MODEL_ID)")
     p.add_argument("--language", type=_parse_languages, default="ALL", metavar="ALL|MDX,DAX,SQL",
                    help="inbound languages to export: ALL (default) or a comma list, e.g. MDX,DAX or SQL")
+    p.add_argument("--user", dest="users", type=_parse_users, default=(), metavar="USER[,USER]",
+                   help="only queries these users ran: user names or ids, case ignored (default: every user)")
     p.add_argument("--min-count", type=int, default=1, help="drop statements seen fewer than N times")
     p.add_argument("--top", type=int, default=0, help="keep only the N most frequent (0 = all)")
     p.add_argument("--format", choices=["json", "csv"], default="json")
@@ -662,7 +697,7 @@ def write_set_info(path: Path, a: argparse.Namespace, source: str, records: list
         "window": {"start": a.start, "end": a.end},
         "model": a.model, "model_label": a.model_label,
         "catalog_id": a.catalog_id, "model_id": a.model_id,
-        "languages": list(a.languages), "min_count": a.min_count, "top": a.top,
+        "languages": list(a.languages), "users": list(a.users), "min_count": a.min_count, "top": a.top,
         "records": len(records),
         "catalog_names": "GET /v1/catalogs" if getattr(a, "catalogs", None) is not None else "not resolved (ATSCALE_SCHEMA at convert)",
         "targets": summarize_targets(records),
@@ -747,7 +782,7 @@ def main() -> int:
         print("\nerror: every source failed (see above). Check ATSCALE_API_BASE, the token and the network.", file=sys.stderr)
         return 1
     print(f"\nNo inbound {'/'.join(a.languages)} text found. Check {raw_path} for the record fields this "
-          "AtScale version returns. Common causes: no user queries for this model in the window, "
+          "AtScale version returns. Common causes: no user queries for this model (or --user) in the window, "
           "the token's user cannot see other users' queries, or query text is not logged. "
           "Without text, see README 'Export queries' for the alternatives.", file=sys.stderr)
     return 2
