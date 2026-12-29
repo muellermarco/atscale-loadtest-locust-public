@@ -80,7 +80,7 @@ def cmd_check(a) -> int:
 
 def cmd_export(a) -> int:
     passthrough = list(a.passthrough)
-    for flag, value in (("--days", a.days), ("--start", a.start), ("--end", a.end), ("--model", a.models)):
+    for flag, value in (("--days", a.days), ("--start", a.start), ("--end", a.end), ("--model", a.models), ("--user", a.user)):
         if value is not None:
             passthrough += [flag, str(value)]
     if a.insecure:
@@ -189,6 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start", help="window start, ISO UTC, e.g. 2026-12-01T00:00:00Z")
     p.add_argument("--end", help="window end, ISO UTC")
     p.add_argument("--models", help="models to export (default ATSCALE_TABLE)")
+    p.add_argument("--user", help="only queries these users ran: user name or id, or a comma list (default: every user)")
     p.add_argument("passthrough", nargs=argparse.REMAINDER, help="after --: more options for scripts/1-setup/export-queries.py")
     p.set_defaults(func=cmd_export)
     sub.add_parser("sets", parents=[common], help="list the query sets").set_defaults(func=cmd_sets)
